@@ -71,12 +71,17 @@ fn main() -> eframe::Result {
     let build = sys::get_sz(sys::Root::Hklm, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuild").unwrap_or_default();
     let display = sys::get_sz(sys::Root::Hklm, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "DisplayVersion").unwrap_or_default();
     let product = sys::get_sz(sys::Root::Hklm, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "ProductName").unwrap_or_default();
+    // the name of the PC and of the user only in the log of a Debug build (the released one has no personal data)
+    let who = if cfg!(debug_assertions) {
+        format!(" | PC {} | user {}", sys::env("COMPUTERNAME", "?"), sys::env("USERNAME", "?"))
+    } else {
+        String::new()
+    };
     sys::log(&format!(
-        "======== HeMiMizer {} started {:?} | {product} {display} build {build} | PC {} | user {} | exe {} | config {} (exists: {})",
+        "======== HeMiMizer {} started {:?} | {product} {display} build {build} ({}){who} | exe {} | config {} (exists: {})",
         env!("CARGO_PKG_VERSION"),
         args,
-        sys::env("COMPUTERNAME", "?"),
-        sys::env("USERNAME", "?"),
+        std::env::consts::ARCH,
         std::env::current_exe().map(|e| e.display().to_string()).unwrap_or_default(),
         config::dir().display(),
         config::dir().exists()

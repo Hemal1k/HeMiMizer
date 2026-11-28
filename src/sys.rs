@@ -288,8 +288,8 @@ static LOG: std::sync::Mutex<Option<(PathBuf, std::fs::File)>> = std::sync::Mute
 
 /// Debug builds: HeMiMizer.log in "HeMiMizer data" next to HeMiMizer.exe; %LOCALAPPDATA%\HeMiMizer when that folder is
 /// read-only. The release writes one only when Settings → Logging is on (off by default – the user, 2026-11-18: nothing
-/// of HeMiMizer stays on the PC unless asked): %AppData%\HeMi\HeMiMizer\log.txt as in the other HeMi apps – at most
-/// 1 MB (then the older half goes), the folders of the user as %USERPROFILE%.
+/// of HeMiMizer stays on the PC unless asked): %AppData%\HeMi\HeMiMizer\Logs\log-<day>.txt as in the other HeMi apps –
+/// one file a day (parts of 1 MB), the last week kept, the folders of the user as %USERPROFILE%.
 pub fn log_init() {
     if !cfg!(debug_assertions) {
         if crate::look::Look::load().logging {
@@ -319,32 +319,84 @@ pub fn log_init() {
     }
 }
 
-/// The log of the released HeMiMizer (Settings → Logging turned on).
+/// The log of the released HeMiMizer (Settings → Logging turned on): %AppData%\HeMi\HeMiMizer\Logs, one file a day as
+/// in all HeMi apps (see `log_day_file`).
 pub fn log_on() {
     if LOG.lock().unwrap().is_some() {
         return;
     }
-    let Some(dir) = crate::look::dir() else { return };
-    let p = dir.join("log.txt");
+    let Some(dir) = crate::look::dir().map(|d| d.join("Logs")) else { return };
     let _ = std::fs::create_dir_all(&dir);
+    let day = log_stamp().0;
+    log_clean_up(&dir, &day);
+    let p = log_day_file(&dir, &day);
     if let Ok(f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
         *LOG.lock().unwrap() = Some((p, f));
+        *LOG_DAY.lock().unwrap() = day;
     }
     RELEASE_LOG.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
-/// The log of the released HeMiMizer is on: kept under 1 MB and without the folders of the user.
+/// The log of the released HeMiMizer is on: one file a day and without the folders of the user.
 static RELEASE_LOG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-const LOG_LIMIT: u64 = 1024 * 1024;
+/// The day of the open log file.
+static LOG_DAY: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+/// A part of a day's log has at most about this much; then the day goes on in the next part (-2, -3 …).
+const LOG_PART: u64 = 1024 * 1024;
+/// The logs of the last week stay, together at most this much.
+const LOG_KEEP: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
+const LOG_KEEP_BYTES: u64 = 10 * 1024 * 1024;
 
-/// The newer half of the log, from the start of a line.
-fn newer_half(log: &[u8]) -> &[u8] {
-    let keep = (LOG_LIMIT / 2) as usize;
-    if log.len() <= keep {
-        return log;
+/// The file of a day's lines: log-2026-11-28.txt, once it has 1 MB log-2026-11-28-2.txt, -3 …
+fn log_day_file(dir: &Path, day: &str) -> PathBuf {
+    let mut n = 1;
+    loop {
+        let p = dir.join(if n == 1 { format!("log-{day}.txt") } else { format!("log-{day}-{n}.txt") });
+        if n >= 99 || !std::fs::metadata(&p).is_ok_and(|m| m.len() >= LOG_PART) {
+            return p;
+        }
+        n += 1;
     }
-    let tail = &log[log.len() - keep..];
-    tail.iter().position(|&b| b == b'\n').map_or(&[][..], |i| &tail[i + 1..])
+}
+
+/// Once a day: the logs older than a week, the oldest beyond 10 MB together, and log.txt of older versions.
+fn log_clean_up(dir: &Path, day: &str) {
+    if *LOG_DAY.lock().unwrap() == day {
+        return;
+    }
+    if let Some(home) = dir.parent() {
+        let _ = std::fs::remove_file(home.join("log.txt"));
+    }
+    let Ok(read) = std::fs::read_dir(dir) else { return };
+    let mut all: Vec<(String, PathBuf, u64, Option<std::time::Duration>)> = read
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let m = e.metadata().ok()?;
+            let age = m.modified().ok().and_then(|t| t.elapsed().ok());
+            (name.starts_with("log-") && name.ends_with(".txt") && m.is_file()).then(|| (name, e.path(), m.len(), age))
+        })
+        .collect();
+    all.sort_by(|a, b| b.0.cmp(&a.0)); // newest first: the date is in the name
+    let mut total = 0;
+    for (_, path, len, age) in all {
+        total += len;
+        if age.is_some_and(|a| a > LOG_KEEP) || total > LOG_KEEP_BYTES {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// The local date and time, ("2026-11-26", "14:03:05").
+fn log_stamp() -> (String, String) {
+    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+    // SAFETY: SYSTEMTIME is plain data (zeroed is valid) and `st` is a valid out pointer
+    let t = unsafe {
+        let mut st = std::mem::zeroed();
+        GetLocalTime(&mut st);
+        st
+    };
+    (format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay), format!("{:02}:{:02}:{:02}", t.wHour, t.wMinute, t.wSecond))
 }
 
 /// A line without the folders of the user (the released log; the Debug one keeps them for finding errors).
@@ -396,26 +448,24 @@ pub fn log_path() -> PathBuf {
 /// A line of the log with the local time.
 pub fn log(text: &str) {
     use std::io::Write;
-    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
-    // SAFETY: SYSTEMTIME is plain data (zeroed is valid) and `st` is a valid out pointer
-    let t = unsafe {
-        let mut st = std::mem::zeroed();
-        GetLocalTime(&mut st);
-        st
-    };
-    let stamp = format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+    let (day, time) = log_stamp();
+    let stamp = format!("{day} {time}");
     let release = RELEASE_LOG.load(std::sync::atomic::Ordering::SeqCst);
     let text = if release { scrub(text) } else { text.to_string() };
     let mut log = LOG.lock().unwrap();
+    // the released log: a new day or a full part – on in the next file
     if release
         && let Some((p, f)) = log.as_mut()
-        && f.metadata().is_ok_and(|m| m.len() > LOG_LIMIT)
-        && let Ok(old) = std::fs::read(&*p)
+        && (*LOG_DAY.lock().unwrap() != day || f.metadata().is_ok_and(|m| m.len() >= LOG_PART))
+        && let Some(dir) = p.parent().map(Path::to_path_buf)
     {
-        let _ = std::fs::write(&*p, newer_half(&old));
-        if let Ok(nf) = std::fs::OpenOptions::new().append(true).open(&*p) {
+        log_clean_up(&dir, &day);
+        let next = log_day_file(&dir, &day);
+        if let Ok(nf) = std::fs::OpenOptions::new().create(true).append(true).open(&next) {
+            *p = next;
             *f = nf;
         }
+        *LOG_DAY.lock().unwrap() = day;
     }
     if let Some((_, f)) = log.as_mut() {
         let _ = writeln!(f, "{stamp}  {}", text.replace('\n', "\n                     "));
@@ -474,13 +524,13 @@ pub fn fetch(url: &str, referer: Option<&str>) -> Result<String, String> {
     Ok(o.text)
 }
 
-/// Downloads a file to `dest`.
-pub fn download(url: &str, dest: &Path, referer: Option<&str>) -> Result<(), String> {
+/// Downloads a file to `dest` over HTTPS only (also after a redirect) – without any check of what came: the caller
+/// checks it (a hash, a signature). `download` is the one for programs.
+pub fn download_raw(url: &str, dest: &Path, referer: Option<&str>) -> Result<(), String> {
     if let Some(d) = dest.parent() {
         std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
     }
     let d = dest.display().to_string();
-    // HTTPS only, also after a redirect
     let mut args = vec!["-sSL", "--proto", "=https", "--proto-redir", "=https", "--fail", "--retry", "3", "-A", USER_AGENT, "-o", &d];
     if let Some(r) = referer {
         args.extend(["-e", r]);
@@ -491,6 +541,34 @@ pub fn download(url: &str, dest: &Path, referer: Option<&str>) -> Result<(), Str
         let _ = std::fs::remove_file(dest);
         return Err(format!("{url}: curl {} {}", o.code, o.text.trim()));
     }
+    Ok(())
+}
+
+/// The Authenticode signature of a file: (its status – "Valid" when it is right –, the name it was signed with).
+pub fn signature(file: &Path) -> Result<(String, String), String> {
+    let p = file.display().to_string().replace('\'', "''");
+    let out = exec("powershell.exe", &[
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        &format!("$s = Get-AuthenticodeSignature -LiteralPath '{p}'; \"$($s.Status)|$($s.SignerCertificate.Subject)\""),
+    ])?;
+    let text = out.text.trim();
+    let (status, subject) = text.split_once('|').unwrap_or((text, ""));
+    Ok((status.trim().to_string(), subject.trim().to_string()))
+}
+
+/// The SHA-1 of a file in lower-case hex (the Update Catalog names its files by it).
+pub fn sha1_of(file: &Path) -> Result<String, String> {
+    let p = file.display().to_string().replace('\'', "''");
+    let out = exec("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command", &format!("(Get-FileHash -Algorithm SHA1 -LiteralPath '{p}').Hash")])?;
+    let h = out.text.trim().to_lowercase();
+    if h.len() == 40 && h.chars().all(|c| c.is_ascii_hexdigit()) { Ok(h) } else { Err(format!("{}: SHA-1 – {}", file.display(), out.text.trim())) }
+}
+
+/// Downloads a file to `dest`.
+pub fn download(url: &str, dest: &Path, referer: Option<&str>) -> Result<(), String> {
+    download_raw(url, dest, referer)?;
     // every download is a Windows program: it starts with "MZ", an MSI package with the header of a compound file
     // (a web page instead of the file does not)
     let mut head = [0u8; 4];

@@ -366,7 +366,7 @@ impl HeMiMizerApp {
                     flip(&mut s.driver_dl, id, on);
                 }
             }
-            ui.label(RichText::new("Each goes in only on a PC with that hardware. NVIDIA and AMD drivers are for x64 PCs.").size(11.5).color(p.text3));
+            ui.label(RichText::new("Each goes in only on a PC with that hardware. NVIDIA, AMD and Intel graphics drivers are for x64 PCs.").size(11.5).color(p.text3));
             ui.add_space(8.0);
             ui.label(RichText::new("Other drivers – a folder with .inf files (network, storage…)").size(13.0).color(p.text));
             if Self::path_row(ui, &p, &mut s.drivers, "Empty = none") {
@@ -382,7 +382,7 @@ impl HeMiMizerApp {
                 }
             }
             ui.label(
-                RichText::new("Each goes in only on a PC of that maker (or with that board), or with such a mouse, keyboard or headset plugged in. Lenovo Vantage, Dell SupportAssist and MyASUS are only in the Microsoft Store; Razer Synapse cannot be installed quietly.")
+                RichText::new("Each goes in only on a PC of that maker (or with that board), or with such a mouse, keyboard or headset plugged in. Lenovo Vantage, MyASUS and Dell SupportAssist are only in the Microsoft Store – on those PCs Windows Update usually brings them by itself. Razer Synapse cannot be installed quietly; GIGABYTE Control Center cannot be downloaded by a program.")
                     .size(11.5)
                     .color(p.text3),
             );

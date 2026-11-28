@@ -696,6 +696,12 @@ fn customize(o: &Options, prep: &crate::iso_apps::Prepared, mount: &Path, tag: &
         log(format!("Adding the drivers to {tag}"));
         dism(&[&image, "/Add-Driver", &format!("/Driver:{}", o.drivers.trim().trim_matches('"')), "/Recurse"])?;
     }
+    // the downloaded drivers (Intel graphics): into the driver store, Windows takes them on that hardware
+    for d in &prep.drivers {
+        go_on()?;
+        log(format!("Adding the {} driver to {tag}", d.file_name().unwrap_or_default().to_string_lossy()));
+        dism(&[&image, "/Add-Driver", &format!("/Driver:{}", d.display()), "/Recurse"])?;
+    }
     // app packages (MSIX) straight into the image
     for (pkg, deps) in &prep.appx {
         go_on()?;

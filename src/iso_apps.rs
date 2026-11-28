@@ -13,8 +13,16 @@
 //! - the installers of a folder: MSI, Inno Setup, NSIS and WiX bundles are told apart by their content; other .exe files
 //!   have no known quiet switches and are refused.
 //! - drivers: NVIDIA GeForce (NVIDIA's driver lookup), AMD Radeon and AMD chipset (amd.com); each is installed only when
-//!   the PC has that hardware. Intel lets no program download its drivers (its site refuses them), so Intel Driver &
-//!   Support Assistant (winget) is offered instead.
+//!   the PC has that hardware. intel.com refuses programs (403, also downloadmirror.intel.com), so the Intel graphics
+//!   driver comes from Microsoft's Update Catalog (the same package Windows Update gives, signed, its SHA-1 in its name)
+//!   and goes into the driver store of the image – Windows takes it by itself on a PC with that hardware; Intel Driver &
+//!   Support Assistant (winget) is there for the other Intel drivers.
+//! - apps winget has an outdated copy of (its hash check fails: MSI Center) come straight from their maker, checked by
+//!   the name of their signature ([`DIRECT`]).
+//! - not possible: the apps only in the Microsoft Store (Lenovo Vantage, MyASUS, Dell SupportAssist) – its delivery
+//!   service wants a signed-in device (checked 2026-11-28); Windows Update brings them on that hardware by itself (the
+//!   device app of Lenovo's and ASUS's system drivers). GIGABYTE's site refuses programs (403), Razer Synapse has no
+//!   quiet installation.
 
 use crate::sys;
 use std::path::{Path, PathBuf};
@@ -40,16 +48,30 @@ pub const DRIVERS: &[(&str, &str, &str)] = &[
     ("nvidia", "NVIDIA GeForce", "The newest Game Ready driver for GeForce cards in desktop PCs (about 1 GB)"),
     ("amd-gpu", "AMD Radeon", "The newest AMD Software: Adrenalin Edition for Radeon RX cards (about 900 MB)"),
     ("amd-chipset", "AMD chipset", "For Ryzen PCs (AM4 / AM5)"),
-    ("intel", "Intel Driver & Support Assistant", "Intel's site lets no program download its drivers – this app of Intel finds them after the first sign-in"),
+    ("intel-gpu", "Intel Arc / Iris Xe graphics", "The newest Intel graphics driver from Microsoft's Update Catalog (about 750 MB) – Windows takes it by itself on a PC with Intel Arc or Iris Xe graphics (Core 11th gen and newer)"),
+    ("intel", "Intel Driver & Support Assistant", "For the other Intel drivers (Wi-Fi, Bluetooth, chipset) – this app of Intel finds them after the first sign-in"),
 ];
+
+/// The id of the Intel graphics driver in [`DRIVERS`].
+pub const INTEL_GPU: &str = "intel-gpu";
+/// The search of the Update Catalog that finds the generic Intel graphics driver (Arc, Iris Xe – one package).
+const INTEL_GPU_SEARCH: &str = "https://www.catalog.update.microsoft.com/Search.aspx?q=Intel%20Arc%20graphics";
+const INTEL_GPU_TITLE: &str = "Intel Corporation Display Driver Update";
+
+/// Apps winget has an outdated copy of (its hash does not match the newer file of the maker): (winget id, the address of
+/// the newest at the maker, the name its signature must have, switches beside the quiet ones – those of its manifest). Checked 2026-11-28: MSI Center 2.0.76 at MSI, 2.0.72 in
+/// winget.
+pub const DIRECT: &[(&str, &str, &str, Option<&str>)] =
+    &[("MSI.MSICenter", "https://download-2.msi.com/uti_exe/desktop/MSI-Center.zip", "MICRO-STAR INTERNATIONAL", Some("/MERGETASKS=!runcode"))];
 
 /// The apps of the makers of PCs, notebooks and motherboards, and of mice, keyboards and headsets: (winget id, name,
 /// detail, the PowerShell condition of the hardware it is for). Each is installed only on a PC with that hardware: the
 /// maker of the PC or its board (`$maker`), a device of that maker plugged in (`$usb`: the ids of all devices).
-/// Not here: Lenovo Vantage, Dell SupportAssist and MyASUS are only in the Microsoft Store, which winget cannot download
-/// from; Razer Synapse has an installer of its own with no quiet switches; MSI Center fails winget's own hash check
-/// (checked 2026-11-27).
+/// Not here: Lenovo Vantage, Dell SupportAssist and MyASUS are only in the Microsoft Store, which gives its packages
+/// only to a signed-in device; Razer Synapse has an installer of its own with no quiet switches; GIGABYTE Control Center
+/// is not in winget and gigabyte.com refuses programs (checked 2026-11-28). MSI Center comes from MSI ([`DIRECT`]).
 pub const VENDOR: &[(&str, &str, &str, &str)] = &[
+    ("MSI.MSICenter", "MSI Center", "MSI notebooks and motherboards (straight from MSI – winget's copy is outdated)", "$maker -match 'Micro-Star|\\bMSI\\b'"),
     ("HP.SupportAssistant", "HP Support Assistant", "HP notebooks and PCs", "$maker -match '\\bHP\\b|Hewlett'"),
     ("Lenovo.SystemUpdate", "Lenovo System Update", "Lenovo notebooks and PCs: drivers and BIOS (Vantage is Store-only)", "$maker -match 'Lenovo'"),
     ("Dell.CommandUpdate", "Dell Command | Update", "Dell notebooks and PCs: drivers and BIOS (SupportAssist is Store-only)", "$maker -match 'Dell'"),
@@ -81,6 +103,8 @@ pub struct Prepared {
     lines: Vec<String>,
     /// app packages provisioned into the image: (package, its dependencies)
     pub appx: Vec<(PathBuf, Vec<PathBuf>)>,
+    /// folders of drivers (.inf) added to the driver store of the image (Windows takes them on that hardware)
+    pub drivers: Vec<PathBuf>,
     /// the names, for the result
     pub names: Vec<String>,
     /// the processor of the image ("x64", "arm64")
@@ -344,6 +368,144 @@ fn nvidia_url() -> Result<String, String> {
     }
 }
 
+/// The text of a cell of a table (after "<td"): without its tags, the spaces joined.
+fn cell_text(cell: &str) -> String {
+    let inner = cell.split_once('>').map_or("", |(_, r)| r);
+    let inner = inner.split("</td>").next().unwrap_or("");
+    let mut out = String::new();
+    let mut tag = false;
+    for c in inner.chars() {
+        match c {
+            '<' => tag = true,
+            '>' => {
+                tag = false;
+                out.push(' ');
+            }
+            _ if !tag => out.push(c),
+            _ => {}
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// From a search page of the Update Catalog: the update id and version of the newest driver whose title starts with
+/// `title`. A version is there once for each version of Windows, and a few times changed for a PC maker (a little other
+/// size): the most common size is the generic package.
+fn newest_driver(page: &str, title: &str) -> Option<(String, String)> {
+    let mut rows: Vec<(String, String, String)> = Vec::new();
+    for part in page.split("<tr id=\"").skip(1) {
+        let (Some(id), Some(rest)) = (part.get(..36), part.get(36..)) else { continue };
+        if !rest.starts_with("_R") || !id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+            continue;
+        }
+        let row = &part[..part.find("</tr>").unwrap_or(part.len())];
+        // the cells: 1 the title, 5 the version, 6 the size ("756.5 MB 793216802")
+        let cells: Vec<String> = row.split("<td").skip(1).map(cell_text).collect();
+        if cells.len() < 7 || !cells[1].starts_with(title) {
+            continue;
+        }
+        let bytes = cells[6].rsplit(' ').next().unwrap_or("").to_string();
+        rows.push((id.to_string(), cells[5].clone(), bytes));
+    }
+    let key = |v: &str| v.split('.').map(|n| n.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>();
+    let newest = rows.iter().map(|r| key(&r.1)).max()?;
+    let of_it: Vec<&(String, String, String)> = rows.iter().filter(|r| key(&r.1) == newest).collect();
+    let copies = |r: &&(String, String, String)| of_it.iter().filter(|o| o.2 == r.2).count();
+    let most = of_it.iter().map(copies).max()?;
+    let common = of_it.iter().find(|r| copies(r) == most)?;
+    Some((common.0.clone(), common.1.clone()))
+}
+
+/// The address of the file of an update of the Update Catalog (its download dialog).
+fn catalog_file(update: &str) -> Result<String, String> {
+    let body = format!("updateIDs=[{{\"size\":0,\"languages\":\"\",\"uidInfo\":\"{update}\",\"updateID\":\"{update}\"}}]");
+    let o = sys::exec("curl.exe", &[
+        "-sSL",
+        "--fail",
+        "--retry",
+        "2",
+        "-A",
+        sys::USER_AGENT,
+        "--data-urlencode",
+        &body,
+        "https://www.catalog.update.microsoft.com/DownloadDialog.aspx",
+    ])?;
+    o.text
+        .split(".url = '")
+        .skip(1)
+        .filter_map(|s| s.split('\'').next())
+        .find(|u| u.starts_with("https://catalog.s.download.windowsupdate.com/") && u.to_lowercase().ends_with(".cab"))
+        .map(str::to_string)
+        .ok_or_else(|| "Update Catalog: the download link was not found".into())
+}
+
+/// The newest Intel graphics driver (Arc, Iris Xe) from Microsoft's Update Catalog, unpacked into `dir`: checked by the
+/// SHA-1 in the name of its file and by Microsoft's signature. Returns its version.
+fn intel_gpu(dir: &Path) -> Result<String, String> {
+    let page = sys::fetch(INTEL_GPU_SEARCH, None)?;
+    let (update, version) = newest_driver(&page, INTEL_GPU_TITLE).ok_or("Intel: no graphics driver found in Microsoft's Update Catalog")?;
+    let url = catalog_file(&update)?;
+    let name = url.rsplit('/').next().unwrap_or("intel.cab").to_string();
+    // the names of the catalog: <guid>_<SHA-1 of the file>.cab
+    let want = name.trim_end_matches(".cab").rsplit('_').next().unwrap_or("").to_lowercase();
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let cab = dir.join(&name);
+    sys::download_raw(&url, &cab, None)?;
+    let checked = (|| {
+        if want.len() == 40 && sys::sha1_of(&cab)? != want {
+            return Err("Intel: the driver from the Update Catalog is damaged (its SHA-1 does not match)".to_string());
+        }
+        let (status, signer) = sys::signature(&cab)?;
+        if status != "Valid" || !signer.contains("Microsoft") {
+            return Err(format!("Intel: the driver has no valid signature of Microsoft ({status})"));
+        }
+        let o = sys::exec("expand.exe", &[&cab.display().to_string(), "-F:*", &dir.display().to_string()])?;
+        if o.code != 0 || files_in(dir, &["inf"]).is_empty() {
+            return Err(format!("Intel: the driver could not be unpacked ({})", o.text.trim()));
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_file(&cab);
+    if let Err(e) = checked {
+        let _ = std::fs::remove_dir_all(dir);
+        return Err(e);
+    }
+    Ok(version)
+}
+
+/// An app of [`DIRECT`] downloaded from its maker into `dir` and turned into a line of the script: the installer (in a
+/// zip or not) must be Inno Setup / NSIS / WiX / MSI and signed by its maker.
+fn direct_app(id: &str, (url, signer, custom): (&str, &str, Option<&str>), dir: &Path, rel: &str, p: &mut Prepared) -> Result<(), String> {
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let name = url.rsplit('/').next().unwrap_or("download").to_string();
+    let file = dir.join(&name);
+    sys::download_raw(url, &file, None)?;
+    if name.to_lowercase().ends_with(".zip") {
+        let o = sys::exec("tar.exe", &["-xf", &file.display().to_string(), "-C", &dir.display().to_string()])?;
+        let _ = std::fs::remove_file(&file);
+        if o.code != 0 {
+            return Err(format!("{id}: its zip could not be unpacked"));
+        }
+    }
+    let installer = files_in(dir, &["exe", "msi"]).into_iter().next().ok_or_else(|| format!("{id}: the download has no installer"))?;
+    let t = type_of_file(&installer).ok_or_else(|| format!("{id}: its installer has no known quiet switches"))?;
+    let (status, by) = sys::signature(&installer)?;
+    if status != "Valid" || !by.to_uppercase().contains(signer) {
+        return Err(format!("{id}: the installer is not signed by {signer} ({status})"));
+    }
+    let inside = installer.strip_prefix(dir).map_err(|e| e.to_string())?.display().to_string();
+    let title = VENDOR.iter().find(|v| v.0.eq_ignore_ascii_case(id)).map_or(id, |v| v.1);
+    let line = install_line(title, &format!(r"{rel}\{inside}"), t, default_quiet(t).unwrap_or(""), custom);
+    p.lines.push(match hardware_check(id) {
+        Some(check) => format!("if ({check}) {{ {line} }}"),
+        None => line,
+    });
+    p.names.push(title.to_string());
+    Ok(())
+}
+
 /// Downloads a driver into `dir` (signature checked by `sys::download`); returns its file name.
 fn driver_file(url: &str, dir: &Path, referer: Option<&str>) -> Result<String, String> {
     let name = url.rsplit('/').next().unwrap_or("driver.exe").split('?').next().unwrap_or("driver.exe").to_string();
@@ -381,6 +543,14 @@ pub fn prepare(winget: &[String], drivers: &[String], installers: &[PathBuf], ar
             p.lines.push(format!("if ($gpu -match 'VEN_1002|Radeon') {{ Unpacked 'AMD Radeon driver' {} 'Setup.exe' '-INSTALL' }}", q(&format!(r"amd-gpu\{f}"))));
             p.names.push("AMD Radeon driver".into());
         }
+        if on(INTEL_GPU) {
+            log("Downloading the Intel graphics driver from Microsoft's Update Catalog (about 750 MB)".into());
+            // outside the apps folder: it goes into the driver store, not to Windows\Setup\Scripts
+            let d = w.join("HeMiMizer-drivers").join(INTEL_GPU);
+            let version = intel_gpu(&d)?;
+            p.drivers.push(d);
+            p.names.push(format!("Intel graphics driver {version}"));
+        }
     }
     let mut ids: Vec<String> = winget.to_vec();
     if on("intel") && !ids.iter().any(|i| i.eq_ignore_ascii_case(INTEL_DSA)) {
@@ -390,7 +560,10 @@ pub fn prepare(winget: &[String], drivers: &[String], installers: &[PathBuf], ar
         crate::iso::go_on()?;
         log(format!("Downloading the apps – {id} ({} of {})", k + 1, ids.len()));
         let rel = format!("w{}", k + 1);
-        winget_app(id, arch, &dir.join(&rel), &rel, &mut p)?;
+        match DIRECT.iter().find(|d| d.0.eq_ignore_ascii_case(id)) {
+            Some((_, url, signer, custom)) => direct_app(id, (url, signer, *custom), &dir.join(&rel), &rel, &mut p)?,
+            None => winget_app(id, arch, &dir.join(&rel), &rel, &mut p)?,
+        }
     }
     // the installers of the folder: all checked before anything is copied
     let mut bad = Vec::new();
@@ -551,6 +724,26 @@ mod tests {
         assert_eq!(type_of("WIX"), Some(Type::Msi));
         assert_eq!(type_of("zip"), None);
     }
+
+    #[test]
+    fn finds_the_newest_generic_driver() {
+        let row = |id: &str, v: &str, bytes: &str| {
+            format!(
+                "<tr id=\"{id}_R1\"><td class=\"a\"></td><td><a href=\"#\">\n  Intel Corporation Display Driver Update ({v})\n</a></td><td>Windows 11</td><td>Drivers (Video)</td><td>9/23/2026</td><td>{v}</td><td><span>756.5 MB</span><span>{bytes}</span></td></tr>"
+            )
+        };
+        let page = [
+            row("11111111-1111-1111-1111-111111111111", "32.0.101.8991", "780822766"),
+            row("22222222-2222-2222-2222-222222222222", "32.0.101.9033", "793216900"),
+            row("33333333-3333-3333-3333-333333333333", "32.0.101.9033", "793216802"),
+            row("44444444-4444-4444-4444-444444444444", "32.0.101.9033", "793216802"),
+            row("55555555-5555-5555-5555-555555555555", "32.0.101.10000", "1").replace("Intel Corporation", "Other"),
+        ]
+        .concat();
+        assert_eq!(newest_driver(&page, INTEL_GPU_TITLE), Some(("33333333-3333-3333-3333-333333333333".into(), "32.0.101.9033".into())));
+        assert_eq!(newest_driver("<html></html>", INTEL_GPU_TITLE), None);
+        assert_eq!(hardware_check("MSI.MSICenter"), Some("$maker -match 'Micro-Star|\\bMSI\\b'"));
+    }
 }
 
 #[cfg(test)]
@@ -578,6 +771,24 @@ mod live {
             let mut p = super::Prepared::default();
             let r = super::winget_app(id, arch, &w.join("x"), "x", &mut p);
             println!("{id} {arch}: {:?} {:?} appx {}", r, p.lines, p.appx.len());
+        }
+        let _ = std::fs::remove_dir_all(&w);
+    }
+
+    /// By hand only (downloads ~1.4 GB): the Intel graphics driver of the Update Catalog and MSI Center of MSI –
+    /// `cargo test outside_winget_live -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn outside_winget_live() {
+        let w = std::env::temp_dir().join("hemimizer-direct-test");
+        let r = super::intel_gpu(&w.join("intel"));
+        println!("Intel graphics: {r:?}, {} .inf files", super::files_in(&w.join("intel"), &["inf"]).len());
+        assert!(r.is_ok());
+        for (id, url, signer, custom) in super::DIRECT {
+            let mut p = super::Prepared::default();
+            let r = super::direct_app(id, (url, signer, *custom), &w.join("d"), "w1", &mut p);
+            println!("{id}: {r:?} {:?}", p.lines);
+            assert!(r.is_ok());
         }
         let _ = std::fs::remove_dir_all(&w);
     }
