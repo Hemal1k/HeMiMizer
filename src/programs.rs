@@ -1003,16 +1003,22 @@ fn hemidock_settings(c: &Ctx, exe: &Path) -> Result<(), String> {
         let _ = sys::exec(&exe.display().to_string(), &["--exit"]);
         std::thread::sleep(std::time::Duration::from_secs(3));
     }
-    // HeMiDock 1.7 and newer keep it in %AppData%HeMiHeMiDock
+    // HeMiDock 1.15 and newer keep it in %AppData%\HeMi\HeMiDock\Config (the paths of settings taken from an older
+    // one lead to %AppData%\HeMi\HeMiDock\Pinned)
     let data = PathBuf::from(sys::env("APPDATA", ""))
         .join("HeMi")
-        .join("HeMiDock");
+        .join("HeMiDock")
+        .join("Config");
     std::fs::create_dir_all(data.join("Pinned")).map_err(|e| e.to_string())?;
     let profile = sys::profile().display().to_string().replace('\\', r"\\");
     for f in HEMIDOCK_FILES {
         if let Ok(t) = std::fs::read_to_string(tmp.join(f)) {
-            std::fs::write(data.join(f), t.replace("{PROFILE}", &profile))
-                .map_err(|e| format!("{f}: {e}"))?;
+            std::fs::write(
+                data.join(f),
+                t.replace("{PROFILE}", &profile)
+                    .replace(r"HeMiDock\Pinned", r"HeMiDock\Config\Pinned"),
+            )
+            .map_err(|e| format!("{f}: {e}"))?;
         }
     }
     if let Ok(rd) = std::fs::read_dir(tmp.join("Pinned")) {
