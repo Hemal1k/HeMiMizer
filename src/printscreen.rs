@@ -11,8 +11,9 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, KBDLLHOOKSTRUCT, MSG, SetWindowsHookExW, TranslateMessage,
-    WH_KEYBOARD_LL, WM_KEYUP, WM_SYSKEYUP,
+    CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId,
+    KBDLLHOOKSTRUCT, MSG, SetWindowsHookExW, TranslateMessage, WH_KEYBOARD_LL, WM_KEYUP,
+    WM_SYSKEYUP,
 };
 
 const VK_SNAPSHOT: u32 = 0x2C;
@@ -31,7 +32,10 @@ pub fn watch() {
         let module = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null());
         let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), module, 0);
         if hook.is_null() {
-            crate::sys::log(&format!("Print Screen: the keyboard hook was refused ({})", std::io::Error::last_os_error()));
+            crate::sys::log(&format!(
+                "Print Screen: the keyboard hook was refused ({})",
+                std::io::Error::last_os_error()
+            ));
             return;
         }
         // the hook needs a message loop on its thread
@@ -45,7 +49,11 @@ pub fn watch() {
 
 /// "Use the Print screen key to open screen capture" (Settings → Accessibility → Keyboard); on when not set.
 fn snipping_on() -> bool {
-    crate::sys::get_dword(crate::sys::Root::Hkcu, r"Control Panel\Keyboard", "PrintScreenKeyForSnippingEnabled") != Some(0)
+    crate::sys::get_dword(
+        crate::sys::Root::Hkcu,
+        r"Control Panel\Keyboard",
+        "PrintScreenKeyForSnippingEnabled",
+    ) != Some(0)
 }
 
 unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -65,8 +73,13 @@ unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
 
 /// The screen capture of Windows (Snipping Tool), as the user, not as administrator: File Explorer opens the link.
 fn open_screen_capture() {
-    if let Err(e) = std::process::Command::new(crate::sys::program("explorer.exe")).arg("ms-screenclip:").spawn() {
-        crate::sys::log(&format!("Print Screen: the screen capture did not start ({e})"));
+    if let Err(e) = std::process::Command::new(crate::sys::program("explorer.exe"))
+        .arg("ms-screenclip:")
+        .spawn()
+    {
+        crate::sys::log(&format!(
+            "Print Screen: the screen capture did not start ({e})"
+        ));
     }
 }
 

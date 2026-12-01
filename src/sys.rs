@@ -48,7 +48,9 @@ pub fn program(exe: &str) -> PathBuf {
     };
     match exe.to_ascii_lowercase().as_str() {
         "powershell.exe" => system.join(r"WindowsPowerShell\v1.0\powershell.exe"),
-        "winget.exe" => PathBuf::from(env("LOCALAPPDATA", "")).join(r"Microsoft\WindowsApps\winget.exe"),
+        "winget.exe" => {
+            PathBuf::from(env("LOCALAPPDATA", "")).join(r"Microsoft\WindowsApps\winget.exe")
+        }
         "explorer.exe" => PathBuf::from(env("SystemRoot", r"C:\Windows")).join("explorer.exe"),
         _ => system.join(exe),
     }
@@ -72,7 +74,10 @@ fn hkey(r: Root) -> HKEY {
 }
 
 fn reg_err(code: u32, key: &str, name: &str) -> String {
-    format!("{key}\\{name}: {}", std::io::Error::from_raw_os_error(code as i32))
+    format!(
+        "{key}\\{name}: {}",
+        std::io::Error::from_raw_os_error(code as i32)
+    )
 }
 
 fn root_name(r: Root) -> &'static str {
@@ -87,7 +92,16 @@ pub fn set_dword(root: Root, key: &str, name: &str, value: u32) -> Result<(), St
     log(&format!("reg {}\\{key} {name} = {value}", root_name(root)));
     let (k, n) = (wide(key), wide(name));
     // SAFETY: the strings end with a NUL; the data is the 4 bytes of `value`
-    let r = unsafe { RegSetKeyValueW(hkey(root), k.as_ptr(), n.as_ptr(), REG_DWORD, &value as *const u32 as _, 4) };
+    let r = unsafe {
+        RegSetKeyValueW(
+            hkey(root),
+            k.as_ptr(),
+            n.as_ptr(),
+            REG_DWORD,
+            &value as *const u32 as _,
+            4,
+        )
+    };
     if r == ERROR_SUCCESS {
         Ok(())
     } else {
@@ -99,10 +113,22 @@ pub fn set_dword(root: Root, key: &str, name: &str, value: u32) -> Result<(), St
 
 /// A REG_SZ; an empty name sets the default value of the key.
 pub fn set_sz(root: Root, key: &str, name: &str, value: &str) -> Result<(), String> {
-    log(&format!("reg {}\\{key} {name} = \"{value}\"", root_name(root)));
+    log(&format!(
+        "reg {}\\{key} {name} = \"{value}\"",
+        root_name(root)
+    ));
     let (k, n, v) = (wide(key), wide(name), wide(value));
     // SAFETY: the strings end with a NUL; the data is `v` with its NUL, its length in bytes
-    let r = unsafe { RegSetKeyValueW(hkey(root), k.as_ptr(), n.as_ptr(), REG_SZ, v.as_ptr() as _, (v.len() * 2) as u32) };
+    let r = unsafe {
+        RegSetKeyValueW(
+            hkey(root),
+            k.as_ptr(),
+            n.as_ptr(),
+            REG_SZ,
+            v.as_ptr() as _,
+            (v.len() * 2) as u32,
+        )
+    };
     if r == ERROR_SUCCESS {
         Ok(())
     } else {
@@ -116,13 +142,28 @@ pub fn set_binary(root: Root, key: &str, name: &str, value: &[u8]) -> Result<(),
     use windows_sys::Win32::System::Registry::REG_BINARY;
     let (k, n) = (wide(key), wide(name));
     // SAFETY: the strings end with a NUL; the data is `value` with its length
-    let r = unsafe { RegSetKeyValueW(hkey(root), k.as_ptr(), n.as_ptr(), REG_BINARY, value.as_ptr() as _, value.len() as u32) };
-    if r == ERROR_SUCCESS { Ok(()) } else { Err(reg_err(r, key, name)) }
+    let r = unsafe {
+        RegSetKeyValueW(
+            hkey(root),
+            k.as_ptr(),
+            n.as_ptr(),
+            REG_BINARY,
+            value.as_ptr() as _,
+            value.len() as u32,
+        )
+    };
+    if r == ERROR_SUCCESS {
+        Ok(())
+    } else {
+        Err(reg_err(r, key, name))
+    }
 }
 
 /// The names of the values of a key.
 pub fn value_names(root: Root, key: &str) -> Vec<String> {
-    use windows_sys::Win32::System::Registry::{KEY_READ, RegCloseKey, RegEnumValueW, RegOpenKeyExW};
+    use windows_sys::Win32::System::Registry::{
+        KEY_READ, RegCloseKey, RegEnumValueW, RegOpenKeyExW,
+    };
     let k = wide(key);
     let mut h: HKEY = null_mut();
     // SAFETY: `k` ends with a NUL and `h` is a valid out pointer
@@ -134,7 +175,18 @@ pub fn value_names(root: Root, key: &str) -> Vec<String> {
         let mut buf = [0u16; 512];
         let mut len = buf.len() as u32;
         // SAFETY: `h` is open; `len` is the size of `buf` in characters, the call writes at most that many
-        let r = unsafe { RegEnumValueW(h, i, buf.as_mut_ptr(), &mut len, null_mut(), null_mut(), null_mut(), null_mut()) };
+        let r = unsafe {
+            RegEnumValueW(
+                h,
+                i,
+                buf.as_mut_ptr(),
+                &mut len,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+            )
+        };
         if r != ERROR_SUCCESS {
             break;
         }
@@ -150,7 +202,17 @@ pub fn get_sz(root: Root, key: &str, name: &str) -> Option<String> {
     let mut buf = vec![0u16; 2048];
     let mut size = (buf.len() * 2) as u32;
     // SAFETY: the strings end with a NUL; `size` is the size of `buf` in bytes, the call writes at most that many
-    let r = unsafe { RegGetValueW(hkey(root), k.as_ptr(), n.as_ptr(), RRF_RT_REG_SZ, null_mut(), buf.as_mut_ptr() as _, &mut size) };
+    let r = unsafe {
+        RegGetValueW(
+            hkey(root),
+            k.as_ptr(),
+            n.as_ptr(),
+            RRF_RT_REG_SZ,
+            null_mut(),
+            buf.as_mut_ptr() as _,
+            &mut size,
+        )
+    };
     if r != ERROR_SUCCESS {
         return None;
     }
@@ -164,7 +226,17 @@ pub fn get_dword(root: Root, key: &str, name: &str) -> Option<u32> {
     let mut v: u32 = 0;
     let mut size = 4u32;
     // SAFETY: the strings end with a NUL; only a DWORD (4 bytes, `size`) is written into `v`
-    let r = unsafe { RegGetValueW(hkey(root), k.as_ptr(), n.as_ptr(), RRF_RT_REG_DWORD, null_mut(), &mut v as *mut u32 as _, &mut size) };
+    let r = unsafe {
+        RegGetValueW(
+            hkey(root),
+            k.as_ptr(),
+            n.as_ptr(),
+            RRF_RT_REG_DWORD,
+            null_mut(),
+            &mut v as *mut u32 as _,
+            &mut size,
+        )
+    };
     (r == ERROR_SUCCESS).then_some(v)
 }
 
@@ -204,13 +276,21 @@ pub fn dwords(root: Root, key: &str, values: &[(&str, u32)]) -> Result<(), Strin
 /// Every key of the .reg text lies under one of `allowed` (the key itself or below it), else the first one that does
 /// not.
 pub fn reg_keys_outside<'a>(text: &'a str, allowed: &[&str]) -> Option<&'a str> {
-    text.lines().map(str::trim).filter(|l| l.starts_with('[')).find(|l| {
-        let key = l.trim_start_matches('[').trim_start_matches('-').trim_end_matches(']').trim().to_lowercase();
-        !allowed.iter().any(|a| {
-            let a = a.trim_end_matches('\\').to_lowercase();
-            key == a || key.starts_with(&format!("{a}\\"))
+    text.lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with('['))
+        .find(|l| {
+            let key = l
+                .trim_start_matches('[')
+                .trim_start_matches('-')
+                .trim_end_matches(']')
+                .trim()
+                .to_lowercase();
+            !allowed.iter().any(|a| {
+                let a = a.trim_end_matches('\\').to_lowercase();
+                key == a || key.starts_with(&format!("{a}\\"))
+            })
         })
-    })
 }
 
 /// Imports .reg text (written as UTF-16 with a BOM, as regedit writes it) whose keys all lie under `allowed`. A backup
@@ -218,12 +298,28 @@ pub fn reg_keys_outside<'a>(text: &'a str, allowed: &[&str]) -> Option<&'a str> 
 /// refused as a whole (audit 2026-11-24).
 pub fn reg_import_under(text: &str, allowed: &[&str]) -> Result<(), String> {
     if let Some(key) = reg_keys_outside(text, allowed) {
-        log(&format!("reg import refused, key outside {allowed:?}: {key}"));
-        return Err(format!("{} {key}", crate::i18n::tr("Not imported – the backup holds a key outside the allowed ones:", "Neimportováno – záloha obsahuje klíč mimo povolené:")));
+        log(&format!(
+            "reg import refused, key outside {allowed:?}: {key}"
+        ));
+        return Err(format!(
+            "{} {key}",
+            crate::i18n::tr(
+                "Not imported – the backup holds a key outside the allowed ones:",
+                "Neimportováno – záloha obsahuje klíč mimo povolené:"
+            )
+        ));
     }
     // only the keys go to the log, not the values: the settings of a program may hold its saved logins (WinSCP, PuTTY…)
-    let keys: Vec<&str> = text.lines().map(str::trim).filter(|l| l.starts_with('[')).collect();
-    log(&format!("reg import ({} lines), keys:\n{}", text.lines().count(), keys.join("\n")));
+    let keys: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with('['))
+        .collect();
+    log(&format!(
+        "reg import ({} lines), keys:\n{}",
+        text.lines().count(),
+        keys.join("\n")
+    ));
     let file = scripts_dir()?.join(format!("import-{}.reg", std::process::id()));
     let mut bytes = vec![0xFF, 0xFE];
     for u in text.encode_utf16() {
@@ -249,10 +345,28 @@ fn decode(bytes: &[u8]) -> String {
         return s.to_string();
     }
     // SAFETY: the input is `bytes` with its length; a null output only asks for the size
-    let n = unsafe { MultiByteToWideChar(CP_OEMCP, 0, bytes.as_ptr(), bytes.len() as i32, null_mut(), 0) };
+    let n = unsafe {
+        MultiByteToWideChar(
+            CP_OEMCP,
+            0,
+            bytes.as_ptr(),
+            bytes.len() as i32,
+            null_mut(),
+            0,
+        )
+    };
     let mut w = vec![0u16; n.max(0) as usize];
     // SAFETY: `w` has the `n` characters the first call asked for
-    unsafe { MultiByteToWideChar(CP_OEMCP, 0, bytes.as_ptr(), bytes.len() as i32, w.as_mut_ptr(), n) };
+    unsafe {
+        MultiByteToWideChar(
+            CP_OEMCP,
+            0,
+            bytes.as_ptr(),
+            bytes.len() as i32,
+            w.as_mut_ptr(),
+            n,
+        )
+    };
     String::from_utf16_lossy(&w)
 }
 
@@ -262,12 +376,26 @@ pub fn exec(exe: &str, args: &[&str]) -> Result<Output, String> {
     if exe == "powershell.exe" {
         log("> powershell (script above)");
     } else {
-        log(&format!("> {exe} {}", args.iter().map(|a| if a.contains(' ') { format!("\"{a}\"") } else { a.to_string() }).collect::<Vec<_>>().join(" ")));
+        log(&format!(
+            "> {exe} {}",
+            args.iter()
+                .map(|a| if a.contains(' ') {
+                    format!("\"{a}\"")
+                } else {
+                    a.to_string()
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        ));
     }
-    let out = Command::new(program(exe)).args(args).creation_flags(CREATE_NO_WINDOW).output().map_err(|e| {
-        log(&format!("< cannot start: {e}"));
-        format!("{exe}: {e}")
-    })?;
+    let out = Command::new(program(exe))
+        .args(args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| {
+            log(&format!("< cannot start: {e}"));
+            format!("{exe}: {e}")
+        })?;
     let mut text = decode(&out.stdout);
     let err = decode(&out.stderr);
     if !err.trim().is_empty() {
@@ -277,8 +405,20 @@ pub fn exec(exe: &str, args: &[&str]) -> Result<Output, String> {
     let code = out.status.code().unwrap_or(-1);
     // a web page read by curl (no -o) is long and says nothing – only its size goes to the log
     let page = exe == "curl.exe" && !args.contains(&"-o") && !args.contains(&"-sI");
-    let shown: String = if page && code == 0 { format!("({} bytes)", text.len()) } else { text.trim().chars().take(3000).collect() };
-    log(&format!("< code {code} after {:.1} s{}", started.elapsed().as_secs_f32(), if shown.is_empty() { String::new() } else { format!("\n{shown}") }));
+    let shown: String = if page && code == 0 {
+        format!("({} bytes)", text.len())
+    } else {
+        text.trim().chars().take(3000).collect()
+    };
+    log(&format!(
+        "< code {code} after {:.1} s{}",
+        started.elapsed().as_secs_f32(),
+        if shown.is_empty() {
+            String::new()
+        } else {
+            format!("\n{shown}")
+        }
+    ));
     Ok(Output { code, text })
 }
 
@@ -298,7 +438,9 @@ pub fn log_init() {
         return;
     }
     let data = state_dir();
-    let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from));
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(PathBuf::from));
     // after a restart the copy in %ProgramData%\HeMiMizer\app runs: the log stays where HeMiMizer was started first
     let origin = exe_dir
         .as_ref()
@@ -306,13 +448,19 @@ pub fn log_init() {
         .and_then(|_| std::fs::read_to_string(data.join("origin.txt")).ok())
         .map(|s| PathBuf::from(s.trim()))
         .filter(|p| p.exists());
-    let next_to_exe = origin.or(exe_dir).map(|d| d.join(crate::config::HOME).join("HeMiMizer.log"));
+    let next_to_exe = origin
+        .or(exe_dir)
+        .map(|d| d.join(crate::config::HOME).join("HeMiMizer.log"));
     let fallback = PathBuf::from(env("LOCALAPPDATA", "")).join(r"HeMiMizer\HeMiMizer.log");
     for p in next_to_exe.into_iter().chain([fallback]) {
         if let Some(d) = p.parent() {
             let _ = std::fs::create_dir_all(d);
         }
-        if let Ok(f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
+        if let Ok(f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&p)
+        {
             *LOG.lock().unwrap() = Some((p, f));
             return;
         }
@@ -325,12 +473,18 @@ pub fn log_on() {
     if LOG.lock().unwrap().is_some() {
         return;
     }
-    let Some(dir) = crate::look::dir().map(|d| d.join("Logs")) else { return };
+    let Some(dir) = crate::look::dir().map(|d| d.join("Logs")) else {
+        return;
+    };
     let _ = std::fs::create_dir_all(&dir);
     let day = log_stamp().0;
     log_clean_up(&dir, &day);
     let p = log_day_file(&dir, &day);
-    if let Ok(f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
+    if let Ok(f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&p)
+    {
         *LOG.lock().unwrap() = Some((p, f));
         *LOG_DAY.lock().unwrap() = day;
     }
@@ -351,7 +505,11 @@ const LOG_KEEP_BYTES: u64 = 10 * 1024 * 1024;
 fn log_day_file(dir: &Path, day: &str) -> PathBuf {
     let mut n = 1;
     loop {
-        let p = dir.join(if n == 1 { format!("log-{day}.txt") } else { format!("log-{day}-{n}.txt") });
+        let p = dir.join(if n == 1 {
+            format!("log-{day}.txt")
+        } else {
+            format!("log-{day}-{n}.txt")
+        });
         if n >= 99 || !std::fs::metadata(&p).is_ok_and(|m| m.len() >= LOG_PART) {
             return p;
         }
@@ -367,14 +525,17 @@ fn log_clean_up(dir: &Path, day: &str) {
     if let Some(home) = dir.parent() {
         let _ = std::fs::remove_file(home.join("log.txt"));
     }
-    let Ok(read) = std::fs::read_dir(dir) else { return };
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return;
+    };
     let mut all: Vec<(String, PathBuf, u64, Option<std::time::Duration>)> = read
         .flatten()
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
             let m = e.metadata().ok()?;
             let age = m.modified().ok().and_then(|t| t.elapsed().ok());
-            (name.starts_with("log-") && name.ends_with(".txt") && m.is_file()).then(|| (name, e.path(), m.len(), age))
+            (name.starts_with("log-") && name.ends_with(".txt") && m.is_file())
+                .then(|| (name, e.path(), m.len(), age))
         })
         .collect();
     all.sort_by(|a, b| b.0.cmp(&a.0)); // newest first: the date is in the name
@@ -396,14 +557,22 @@ fn log_stamp() -> (String, String) {
         GetLocalTime(&mut st);
         st
     };
-    (format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay), format!("{:02}:{:02}:{:02}", t.wHour, t.wMinute, t.wSecond))
+    (
+        format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay),
+        format!("{:02}:{:02}:{:02}", t.wHour, t.wMinute, t.wSecond),
+    )
 }
 
 /// A line without the folders of the user (the released log; the Debug one keeps them for finding errors).
 fn scrub(text: &str) -> String {
     let mut s = text.to_string();
-    for (var, name) in [("LOCALAPPDATA", "%LocalAppData%"), ("APPDATA", "%AppData%"), ("USERPROFILE", "%USERPROFILE%")] {
-        if let Some(v) = std::env::var_os(var).map(|v| v.to_string_lossy().trim_end_matches('\\').to_string())
+    for (var, name) in [
+        ("LOCALAPPDATA", "%LocalAppData%"),
+        ("APPDATA", "%AppData%"),
+        ("USERPROFILE", "%USERPROFILE%"),
+    ] {
+        if let Some(v) =
+            std::env::var_os(var).map(|v| v.to_string_lossy().trim_end_matches('\\').to_string())
             && v.len() > 3
         {
             s = replace_ci(&s, &v, name);
@@ -429,7 +598,9 @@ fn replace_ci(hay: &str, needle: &str, with: &str) -> String {
             i += needle.len();
             continue;
         }
-        let Some(c) = hay[i..].chars().next() else { break };
+        let Some(c) = hay[i..].chars().next() else {
+            break;
+        };
         out.push(c);
         i += c.len_utf8();
     }
@@ -442,7 +613,11 @@ pub fn log_close() {
 }
 
 pub fn log_path() -> PathBuf {
-    LOG.lock().unwrap().as_ref().map(|(p, _)| p.clone()).unwrap_or_default()
+    LOG.lock()
+        .unwrap()
+        .as_ref()
+        .map(|(p, _)| p.clone())
+        .unwrap_or_default()
 }
 
 /// A line of the log with the local time.
@@ -451,7 +626,11 @@ pub fn log(text: &str) {
     let (day, time) = log_stamp();
     let stamp = format!("{day} {time}");
     let release = RELEASE_LOG.load(std::sync::atomic::Ordering::SeqCst);
-    let text = if release { scrub(text) } else { text.to_string() };
+    let text = if release {
+        scrub(text)
+    } else {
+        text.to_string()
+    };
     let mut log = LOG.lock().unwrap();
     // the released log: a new day or a full part – on in the next file
     if release
@@ -461,14 +640,22 @@ pub fn log(text: &str) {
     {
         log_clean_up(&dir, &day);
         let next = log_day_file(&dir, &day);
-        if let Ok(nf) = std::fs::OpenOptions::new().create(true).append(true).open(&next) {
+        if let Ok(nf) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&next)
+        {
             *p = next;
             *f = nf;
         }
         *LOG_DAY.lock().unwrap() = day;
     }
     if let Some((_, f)) = log.as_mut() {
-        let _ = writeln!(f, "{stamp}  {}", text.replace('\n', "\n                     "));
+        let _ = writeln!(
+            f,
+            "{stamp}  {}",
+            text.replace('\n', "\n                     ")
+        );
     }
 }
 
@@ -478,8 +665,16 @@ pub fn run(exe: &str, args: &[&str]) -> Result<String, String> {
     if o.code == 0 || o.code == 3010 {
         Ok(o.text)
     } else {
-        let name = Path::new(exe).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| exe.into());
-        Err(format!("{name} {} {}: {}", crate::i18n::tr("ended with code", "skončil s kódem"), o.code, o.text.trim()))
+        let name = Path::new(exe)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| exe.into());
+        Err(format!(
+            "{name} {} {}: {}",
+            crate::i18n::tr("ended with code", "skončil s kódem"),
+            o.code,
+            o.text.trim()
+        ))
     }
 }
 
@@ -488,24 +683,43 @@ pub fn ps(script: &str) -> Result<String, String> {
     log(&format!("PowerShell:\n{}", script.trim()));
     // a readable .ps1 file instead of -EncodedCommand: an encoded command line is what malware does, and Microsoft
     // Defender's machine learning flagged HeMiMizer for it (Trojan:Win32/Bearfoos.A!ml, 2026-11-10)
-    let full = format!("$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'\r\n{script}\r\n");
+    let full = format!(
+        "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'\r\n{script}\r\n"
+    );
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     // the protected folder: no program of the user can change the script between writing and running it
     let dir = scripts_dir()?;
-    let file = dir.join(format!("step-{}-{}.ps1", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let file = dir.join(format!(
+        "step-{}-{}.ps1",
+        std::process::id(),
+        N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     // UTF-8 with a BOM, so that Windows PowerShell 5.1 reads Czech letters right
     let mut bytes = vec![0xEF, 0xBB, 0xBF];
     bytes.extend_from_slice(full.as_bytes());
     std::fs::write(&file, bytes).map_err(|e| format!("{}: {e}", file.display()))?;
-    let r = run("powershell.exe", &["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", &file.display().to_string()]);
+    let r = run(
+        "powershell.exe",
+        &[
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            &file.display().to_string(),
+        ],
+    );
     let _ = std::fs::remove_file(&file);
     r
 }
 
 pub fn is_running(exe_name: &str) -> bool {
-    exec("tasklist.exe", &["/FI", &format!("IMAGENAME eq {exe_name}"), "/NH"])
-        .map(|o| o.text.to_lowercase().contains(&exe_name.to_lowercase()))
-        .unwrap_or(false)
+    exec(
+        "tasklist.exe",
+        &["/FI", &format!("IMAGENAME eq {exe_name}"), "/NH"],
+    )
+    .map(|o| o.text.to_lowercase().contains(&exe_name.to_lowercase()))
+    .unwrap_or(false)
 }
 
 // ---------------------------------------------------------------- web
@@ -531,7 +745,20 @@ pub fn download_raw(url: &str, dest: &Path, referer: Option<&str>) -> Result<(),
         std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
     }
     let d = dest.display().to_string();
-    let mut args = vec!["-sSL", "--proto", "=https", "--proto-redir", "=https", "--fail", "--retry", "3", "-A", USER_AGENT, "-o", &d];
+    let mut args = vec![
+        "-sSL",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--fail",
+        "--retry",
+        "3",
+        "-A",
+        USER_AGENT,
+        "-o",
+        &d,
+    ];
     if let Some(r) = referer {
         args.extend(["-e", r]);
     }
@@ -547,12 +774,17 @@ pub fn download_raw(url: &str, dest: &Path, referer: Option<&str>) -> Result<(),
 /// The Authenticode signature of a file: (its status – "Valid" when it is right –, the name it was signed with).
 pub fn signature(file: &Path) -> Result<(String, String), String> {
     let p = file.display().to_string().replace('\'', "''");
-    let out = exec("powershell.exe", &[
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        &format!("$s = Get-AuthenticodeSignature -LiteralPath '{p}'; \"$($s.Status)|$($s.SignerCertificate.Subject)\""),
-    ])?;
+    let out = exec(
+        "powershell.exe",
+        &[
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &format!(
+                "$s = Get-AuthenticodeSignature -LiteralPath '{p}'; \"$($s.Status)|$($s.SignerCertificate.Subject)\""
+            ),
+        ],
+    )?;
     let text = out.text.trim();
     let (status, subject) = text.split_once('|').unwrap_or((text, ""));
     Ok((status.trim().to_string(), subject.trim().to_string()))
@@ -561,9 +793,21 @@ pub fn signature(file: &Path) -> Result<(String, String), String> {
 /// The SHA-1 of a file in lower-case hex (the Update Catalog names its files by it).
 pub fn sha1_of(file: &Path) -> Result<String, String> {
     let p = file.display().to_string().replace('\'', "''");
-    let out = exec("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command", &format!("(Get-FileHash -Algorithm SHA1 -LiteralPath '{p}').Hash")])?;
+    let out = exec(
+        "powershell.exe",
+        &[
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &format!("(Get-FileHash -Algorithm SHA1 -LiteralPath '{p}').Hash"),
+        ],
+    )?;
     let h = out.text.trim().to_lowercase();
-    if h.len() == 40 && h.chars().all(|c| c.is_ascii_hexdigit()) { Ok(h) } else { Err(format!("{}: SHA-1 – {}", file.display(), out.text.trim())) }
+    if h.len() == 40 && h.chars().all(|c| c.is_ascii_hexdigit()) {
+        Ok(h)
+    } else {
+        Err(format!("{}: SHA-1 – {}", file.display(), out.text.trim()))
+    }
 }
 
 /// Downloads a file to `dest`.
@@ -572,13 +816,20 @@ pub fn download(url: &str, dest: &Path, referer: Option<&str>) -> Result<(), Str
     // every download is a Windows program: it starts with "MZ", an MSI package with the header of a compound file
     // (a web page instead of the file does not)
     let mut head = [0u8; 4];
-    let ok = std::fs::File::open(dest).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head)).is_ok()
-        && (head.starts_with(b"MZ") || head == [0xD0, 0xCF, 0x11, 0xE0] || (head.starts_with(b"PK") && is_appx(dest)));
+    let ok = std::fs::File::open(dest)
+        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head))
+        .is_ok()
+        && (head.starts_with(b"MZ")
+            || head == [0xD0, 0xCF, 0x11, 0xE0]
+            || (head.starts_with(b"PK") && is_appx(dest)));
     if !ok {
         let _ = std::fs::remove_file(dest);
         return Err(format!(
             "{url}: {}",
-            crate::i18n::tr("the server sent a web page instead of the installer", "server poslal místo instalačního programu webovou stránku")
+            crate::i18n::tr(
+                "the server sent a web page instead of the installer",
+                "server poslal místo instalačního programu webovou stránku"
+            )
         ));
     }
     // it runs with administrator rights: checked first (audit 2026-11-24)
@@ -590,14 +841,21 @@ pub fn download(url: &str, dest: &Path, referer: Option<&str>) -> Result<(), Str
 }
 
 fn is_appx(file: &Path) -> bool {
-    file.extension().is_some_and(|e| ["msix", "msixbundle", "appx", "appxbundle"].iter().any(|x| e.eq_ignore_ascii_case(x)))
+    file.extension().is_some_and(|e| {
+        ["msix", "msixbundle", "appx", "appxbundle"]
+            .iter()
+            .any(|x| e.eq_ignore_ascii_case(x))
+    })
 }
 
 /// A downloaded program before it is run: from a GitHub release – its SHA256 against SHA256SUMS.txt of that release
 /// (the HeMi apps are not signed); from anywhere else (Microsoft, AMD) – a valid Authenticode signature.
 fn verify(url: &str, file: &Path) -> Result<(), String> {
     use crate::i18n::tr;
-    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = file
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     // an app package (winget's App Installer): Windows itself refuses one without a valid signature when installing it
     if is_appx(file) {
         return Ok(());
@@ -606,11 +864,17 @@ fn verify(url: &str, file: &Path) -> Result<(), String> {
     // SHA-256 of the known file, checked here right after the download
     if url == crate::iso::OSCDIMG_URL {
         let bytes = std::fs::read(file).map_err(|e| e.to_string())?;
-        let have: String = sha2::Digest::finalize(<sha2::Sha256 as sha2::Digest>::new_with_prefix(&bytes)).iter().map(|b| format!("{b:02x}")).collect();
+        let have: String =
+            sha2::Digest::finalize(<sha2::Sha256 as sha2::Digest>::new_with_prefix(&bytes))
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
         return if have.eq_ignore_ascii_case(crate::iso::OSCDIMG_SHA256) {
             Ok(())
         } else {
-            Err(format!("oscdimg.exe from Microsoft is not the expected file (SHA-256 {have})"))
+            Err(format!(
+                "oscdimg.exe from Microsoft is not the expected file (SHA-256 {have})"
+            ))
         };
     }
     if url.starts_with("https://github.com/") && url.contains("/releases/") {
@@ -619,28 +883,54 @@ fn verify(url: &str, file: &Path) -> Result<(), String> {
         let sums = fetch(&sums_url, None).map_err(|e| format!("SHA256SUMS.txt: {e}"))?;
         let want = sums
             .lines()
-            .find_map(|l| l.split_once(char::is_whitespace).filter(|(_, f)| f.trim().trim_start_matches('*').eq_ignore_ascii_case(asset)).map(|(h, _)| h.trim().to_lowercase()))
-            .ok_or_else(|| format!("SHA256SUMS.txt {} {asset}", tr("has no line for", "nemá řádek pro")))?;
+            .find_map(|l| {
+                l.split_once(char::is_whitespace)
+                    .filter(|(_, f)| f.trim().trim_start_matches('*').eq_ignore_ascii_case(asset))
+                    .map(|(h, _)| h.trim().to_lowercase())
+            })
+            .ok_or_else(|| {
+                format!(
+                    "SHA256SUMS.txt {} {asset}",
+                    tr("has no line for", "nemá řádek pro")
+                )
+            })?;
         let bytes = std::fs::read(file).map_err(|e| e.to_string())?;
-        let have: String = sha2::Digest::finalize(<sha2::Sha256 as sha2::Digest>::new_with_prefix(&bytes)).iter().map(|b| format!("{b:02x}")).collect();
+        let have: String =
+            sha2::Digest::finalize(<sha2::Sha256 as sha2::Digest>::new_with_prefix(&bytes))
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
         return if have == want {
             Ok(())
         } else {
-            Err(tr("the download is damaged or changed (its SHA256 does not match) – not run", "stažený soubor je poškozený nebo změněný (nesedí SHA256) – nespuštěn").into())
+            Err(tr(
+                "the download is damaged or changed (its SHA256 does not match) – not run",
+                "stažený soubor je poškozený nebo změněný (nesedí SHA256) – nespuštěn",
+            )
+            .into())
         };
     }
-    let out = exec("powershell.exe", &[
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        &format!("(Get-AuthenticodeSignature -LiteralPath '{}').Status", file.display().to_string().replace('\'', "''")),
-    ])?;
+    let out = exec(
+        "powershell.exe",
+        &[
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &format!(
+                "(Get-AuthenticodeSignature -LiteralPath '{}').Status",
+                file.display().to_string().replace('\'', "''")
+            ),
+        ],
+    )?;
     if out.text.trim() == "Valid" {
         Ok(())
     } else {
         Err(format!(
             "{name}: {} ({})",
-            tr("no valid digital signature – not run", "nemá platný digitální podpis – nespuštěn"),
+            tr(
+                "no valid digital signature – not run",
+                "nemá platný digitální podpis – nespuštěn"
+            ),
             out.text.trim()
         ))
     }
@@ -653,7 +943,10 @@ pub fn links(html: &str, contains: &str, ends: &str) -> Vec<String> {
     while let Some(i) = html[from..].find(ends) {
         let end = from + i + ends.len();
         from = end;
-        let start = html[..end].rfind(['"', '\'', '>', ' ', '(', '=']).map(|s| s + 1).unwrap_or(0);
+        let start = html[..end]
+            .rfind(['"', '\'', '>', ' ', '(', '='])
+            .map(|s| s + 1)
+            .unwrap_or(0);
         let l = html[start..end].replace("&amp;", "&");
         if l.contains(contains) && !out.contains(&l) {
             out.push(l);
@@ -667,10 +960,17 @@ pub fn join_url(base: &str, link: &str) -> String {
     if link.starts_with("http") {
         link.into()
     } else if let Some(rest) = link.strip_prefix('/') {
-        let host_end = base.find("://").map(|i| i + 3).and_then(|i| base[i..].find('/').map(|j| i + j)).unwrap_or(base.len());
+        let host_end = base
+            .find("://")
+            .map(|i| i + 3)
+            .and_then(|i| base[i..].find('/').map(|j| i + j))
+            .unwrap_or(base.len());
         format!("{}/{rest}", &base[..host_end])
     } else {
-        format!("{}/{link}", base.trim_end_matches(|c| c != '/').trim_end_matches('/'))
+        format!(
+            "{}/{link}",
+            base.trim_end_matches(|c| c != '/').trim_end_matches('/')
+        )
     }
 }
 
@@ -695,11 +995,13 @@ pub fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
 }
 
 pub fn pictures() -> PathBuf {
-    known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Pictures).unwrap_or_else(|| profile().join("Pictures"))
+    known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Pictures)
+        .unwrap_or_else(|| profile().join("Pictures"))
 }
 
 pub fn documents() -> PathBuf {
-    known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Documents).unwrap_or_else(|| profile().join("Documents"))
+    known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Documents)
+        .unwrap_or_else(|| profile().join("Documents"))
 }
 
 pub fn profile() -> PathBuf {
@@ -764,7 +1066,10 @@ pub fn make_protected_dir(dir: &Path) -> Result<(), String> {
         return std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()));
     }
     if let Ok(m) = std::fs::symlink_metadata(dir) {
-        log(&format!("{} is not the protected folder of HeMiMizer: made anew", dir.display()));
+        log(&format!(
+            "{} is not the protected folder of HeMiMizer: made anew",
+            dir.display()
+        ));
         // FILE_ATTRIBUTE_REPARSE_POINT: a junction or a link – removed itself
         let gone = if m.file_type().is_symlink() || m.file_attributes() & 0x400 != 0 {
             std::fs::remove_dir(dir).or_else(|_| std::fs::remove_file(dir))
@@ -784,21 +1089,41 @@ pub fn make_protected_dir(dir: &Path) -> Result<(), String> {
 /// Creates one folder with the permissions of `sddl` (CreateDirectoryW with its security descriptor).
 fn create_dir_with(dir: &Path, sddl: &str) -> Result<(), String> {
     use windows_sys::Win32::Foundation::LocalFree;
-    use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
     use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
     use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
     let (name, text) = (wide(&dir.display().to_string()), wide(sddl));
     // SAFETY: both strings end with a NUL; the descriptor is made by Windows, used during the call and freed after it
     unsafe {
         let mut sd: PSECURITY_DESCRIPTOR = null_mut();
-        if ConvertStringSecurityDescriptorToSecurityDescriptorW(text.as_ptr(), SDDL_REVISION_1, &mut sd, null_mut()) == 0 {
-            return Err(format!("{}: {}", dir.display(), std::io::Error::last_os_error()));
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            text.as_ptr(),
+            SDDL_REVISION_1,
+            &mut sd,
+            null_mut(),
+        ) == 0
+        {
+            return Err(format!(
+                "{}: {}",
+                dir.display(),
+                std::io::Error::last_os_error()
+            ));
         }
-        let sa = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd, bInheritHandle: 0 };
+        let sa = SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: sd,
+            bInheritHandle: 0,
+        };
         let ok = CreateDirectoryW(name.as_ptr(), &sa) != 0;
         let err = std::io::Error::last_os_error();
         LocalFree(sd);
-        if ok { Ok(()) } else { Err(format!("{}: {err}", dir.display())) }
+        if ok {
+            Ok(())
+        } else {
+            Err(format!("{}: {err}", dir.display()))
+        }
     }
 }
 
@@ -806,17 +1131,36 @@ fn create_dir_with(dir: &Path, sddl: &str) -> Result<(), String> {
 /// auto-inherited) left out.
 fn dacl_of(path: &Path) -> Option<String> {
     use windows_sys::Win32::Foundation::LocalFree;
-    use windows_sys::Win32::Security::Authorization::{ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW,
+        SDDL_REVISION_1, SE_FILE_OBJECT,
+    };
     use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
     let name = wide(&path.display().to_string());
     // SAFETY: the out pointers are valid; the descriptor and the string are freed with LocalFree; the string ends with a NUL
     unsafe {
         let mut sd: PSECURITY_DESCRIPTOR = null_mut();
-        if GetNamedSecurityInfoW(name.as_ptr(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, null_mut(), null_mut(), null_mut(), null_mut(), &mut sd) != ERROR_SUCCESS {
+        if GetNamedSecurityInfoW(
+            name.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            &mut sd,
+        ) != ERROR_SUCCESS
+        {
             return None;
         }
         let mut text: *mut u16 = null_mut();
-        let ok = ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &mut text, null_mut()) != 0;
+        let ok = ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            sd,
+            SDDL_REVISION_1,
+            DACL_SECURITY_INFORMATION,
+            &mut text,
+            null_mut(),
+        ) != 0;
         LocalFree(sd);
         if !ok || text.is_null() {
             return None;
@@ -833,8 +1177,13 @@ fn is_protected(dir: &Path) -> bool {
     use std::os::windows::fs::MetadataExt;
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
-    use windows_sys::Win32::Security::{IsWellKnownSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, WinBuiltinAdministratorsSid, WinLocalSystemSid};
-    let real = std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink() && m.file_attributes() & 0x400 == 0);
+    use windows_sys::Win32::Security::{
+        IsWellKnownSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+        WinBuiltinAdministratorsSid, WinLocalSystemSid,
+    };
+    let real = std::fs::symlink_metadata(dir).is_ok_and(|m| {
+        m.is_dir() && !m.file_type().is_symlink() && m.file_attributes() & 0x400 == 0
+    });
     if !real || dacl_of(dir).as_deref() != Some(PROTECTED_DACL) {
         return false;
     }
@@ -843,10 +1192,22 @@ fn is_protected(dir: &Path) -> bool {
     unsafe {
         let mut owner: PSID = null_mut();
         let mut sd: PSECURITY_DESCRIPTOR = null_mut();
-        if GetNamedSecurityInfoW(name.as_ptr(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &mut owner, null_mut(), null_mut(), null_mut(), &mut sd) != ERROR_SUCCESS {
+        if GetNamedSecurityInfoW(
+            name.as_ptr(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            &mut sd,
+        ) != ERROR_SUCCESS
+        {
             return false;
         }
-        let ok = !owner.is_null() && (IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0 || IsWellKnownSid(owner, WinLocalSystemSid) != 0);
+        let ok = !owner.is_null()
+            && (IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0
+                || IsWellKnownSid(owner, WinLocalSystemSid) != 0);
         LocalFree(sd);
         ok
     }
@@ -872,25 +1233,59 @@ pub fn shell_open(target: &str) {
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     let (op, t) = (wide("open"), wide(target));
     // SAFETY: both strings end with a NUL; the other pointers may be null
-    unsafe { ShellExecuteW(null_mut(), op.as_ptr(), t.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
+    unsafe {
+        ShellExecuteW(
+            null_mut(),
+            op.as_ptr(),
+            t.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
 }
 
 /// Tells Explorer that file associations changed.
 pub fn assoc_changed() {
     use windows_sys::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
     // SAFETY: SHCNE_ASSOCCHANGED takes no items, both pointers are null as documented
-    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, std::ptr::null(), std::ptr::null()) };
+    unsafe {
+        SHChangeNotify(
+            SHCNE_ASSOCCHANGED as i32,
+            SHCNF_IDLIST,
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    };
 }
 
 /// Tells running programs that settings changed (Explorer re-reads some of them).
 pub fn settings_changed() {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
+    };
     let s = wide("ImmersiveColorSet");
     let p = wide("Policy");
     // SAFETY: the strings end with a NUL and live until the calls return (they time out after 2 s at most)
     unsafe {
-        SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, s.as_ptr() as isize, SMTO_ABORTIFHUNG, 2000, null_mut());
-        SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, p.as_ptr() as isize, SMTO_ABORTIFHUNG, 2000, null_mut());
+        SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            0,
+            s.as_ptr() as isize,
+            SMTO_ABORTIFHUNG,
+            2000,
+            null_mut(),
+        );
+        SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            0,
+            p.as_ptr() as isize,
+            SMTO_ABORTIFHUNG,
+            2000,
+            null_mut(),
+        );
     }
 }
 
@@ -901,7 +1296,9 @@ pub fn remove_file(p: impl AsRef<Path>) {
 /// HeMiMizer runs as administrator (its token is elevated).
 pub fn elevated() -> bool {
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-    use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+    };
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
     // SAFETY: the out pointers are valid locals; TOKEN_ELEVATION is passed with its size; the token is closed once
     unsafe {
@@ -911,7 +1308,13 @@ pub fn elevated() -> bool {
         }
         let mut e = TOKEN_ELEVATION { TokenIsElevated: 0 };
         let mut size = 0u32;
-        let ok = GetTokenInformation(token, TokenElevation, (&mut e as *mut TOKEN_ELEVATION).cast(), size_of::<TOKEN_ELEVATION>() as u32, &mut size) != 0;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            (&mut e as *mut TOKEN_ELEVATION).cast(),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut size,
+        ) != 0;
         CloseHandle(token);
         ok && e.TokenIsElevated != 0
     }
@@ -925,12 +1328,23 @@ mod tests {
     #[test]
     fn reg_only_under_the_allowed_keys() {
         let user = "Windows Registry Editor Version 5.00\r\n\r\n[HKEY_CURRENT_USER\\Software\\7-Zip]\r\n\"Lang\"=\"-\"\r\n[-HKEY_CURRENT_USER\\Software\\7-Zip\\FM]\r\n";
-        assert_eq!(reg_keys_outside(user, &[r"HKEY_CURRENT_USER\Software\7-Zip"]), None);
+        assert_eq!(
+            reg_keys_outside(user, &[r"HKEY_CURRENT_USER\Software\7-Zip"]),
+            None
+        );
         assert_eq!(reg_keys_outside(user, &["HKEY_CURRENT_USER"]), None);
-        let machine = format!("{user}[HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run]\r\n\"x\"=\"c:\\\\x.exe\"\r\n");
+        let machine = format!(
+            "{user}[HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run]\r\n\"x\"=\"c:\\\\x.exe\"\r\n"
+        );
         assert!(reg_keys_outside(&machine, &[r"HKEY_CURRENT_USER\Software\7-Zip"]).is_some());
         // a key that only starts like the allowed one
-        assert!(reg_keys_outside("[HKEY_CURRENT_USER\\Software\\7-ZipEvil]", &[r"HKEY_CURRENT_USER\Software\7-Zip"]).is_some());
+        assert!(
+            reg_keys_outside(
+                "[HKEY_CURRENT_USER\\Software\\7-ZipEvil]",
+                &[r"HKEY_CURRENT_USER\Software\7-Zip"]
+            )
+            .is_some()
+        );
     }
 
     /// The permissions as Windows writes them back match what the check of the protected folder expects (the owner
@@ -939,8 +1353,18 @@ mod tests {
     fn protected_permissions_read_back() {
         let dir = std::env::temp_dir().join(format!("hmz-protected-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        create_dir_with(&dir, &format!("{}(A;OICI;FA;;;OW)", PROTECTED_SDDL.trim_start_matches("O:BA"))).unwrap();
-        assert_eq!(dacl_of(&dir).unwrap(), format!("{PROTECTED_DACL}(A;OICI;FA;;;OW)"));
+        create_dir_with(
+            &dir,
+            &format!(
+                "{}(A;OICI;FA;;;OW)",
+                PROTECTED_SDDL.trim_start_matches("O:BA")
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            dacl_of(&dir).unwrap(),
+            format!("{PROTECTED_DACL}(A;OICI;FA;;;OW)")
+        );
         // not owned by the Administrators (made without administrator rights): not trusted
         assert!(!is_protected(&dir));
         std::fs::remove_dir_all(&dir).unwrap();
@@ -950,7 +1374,14 @@ mod tests {
     fn font_names_only() {
         assert!(crate::windows::font_file_ok("Inter.ttf"));
         assert!(crate::windows::font_file_ok("x.OTF"));
-        for bad in [r"..\System32\x.ttf", r"C:\Windows\x.ttf", "sub/x.ttf", "x.dll", "..", "x.ttf:stream"] {
+        for bad in [
+            r"..\System32\x.ttf",
+            r"C:\Windows\x.ttf",
+            "sub/x.ttf",
+            "x.dll",
+            "..",
+            "x.ttf:stream",
+        ] {
             assert!(!crate::windows::font_file_ok(bad), "{bad}");
         }
     }
@@ -960,7 +1391,12 @@ mod tests {
         use crate::plan::safe_folder;
         assert!(safe_folder(r"{PROFILE}\Documents\Projects").is_some());
         assert!(safe_folder(r"D:\Projects\HeMi").is_some());
-        let windir = program("x").parent().and_then(|p| p.parent()).unwrap().display().to_string();
+        let windir = program("x")
+            .parent()
+            .and_then(|p| p.parent())
+            .unwrap()
+            .display()
+            .to_string();
         for bad in [
             r"{PROFILE}\..\Other".to_string(),
             r"{PROFILE}".into(),
@@ -968,7 +1404,8 @@ mod tests {
             r"Projects".into(),
             format!(r"{windir}\System32"),
             env("ProgramFiles", r"C:\Program Files") + r"\Something",
-            env("ProgramData", r"C:\ProgramData") + r"\Microsoft\Windows\Start Menu\Programs\StartUp",
+            env("ProgramData", r"C:\ProgramData")
+                + r"\Microsoft\Windows\Start Menu\Programs\StartUp",
             format!(r"{}\Users\Someone\Desktop", &windir[..2]),
         ] {
             assert!(safe_folder(&bad).is_none(), "{bad}");
@@ -977,10 +1414,31 @@ mod tests {
 
     #[test]
     fn drives_only_plain_shares() {
-        let d = |letter: &str, share: &str, ip: &str| crate::config::Drive { letter: letter.into(), share: share.into(), label: String::new(), user: String::new(), ip: ip.into() };
-        assert!(crate::config::valid_drive(&d("H", r"\\nas\home", "192.168.1.5")));
-        assert!(crate::config::valid_drive(&d("M", r"\\nas.local\Music (old)\Bob's", "")));
-        for bad in [d("H", r#"\\nas\home" & calc & ""#, ""), d("H", r"\\nas\a|b", ""), d("HH", r"\\nas\home", ""), d("H", r"\\nas", ""), d("H", r"\\na s\x", ""), d("H", r"\\nas\home", "1.2.3.4; calc")] {
+        let d = |letter: &str, share: &str, ip: &str| crate::config::Drive {
+            letter: letter.into(),
+            share: share.into(),
+            label: String::new(),
+            user: String::new(),
+            ip: ip.into(),
+        };
+        assert!(crate::config::valid_drive(&d(
+            "H",
+            r"\\nas\home",
+            "192.168.1.5"
+        )));
+        assert!(crate::config::valid_drive(&d(
+            "M",
+            r"\\nas.local\Music (old)\Bob's",
+            ""
+        )));
+        for bad in [
+            d("H", r#"\\nas\home" & calc & ""#, ""),
+            d("H", r"\\nas\a|b", ""),
+            d("HH", r"\\nas\home", ""),
+            d("H", r"\\nas", ""),
+            d("H", r"\\na s\x", ""),
+            d("H", r"\\nas\home", "1.2.3.4; calc"),
+        ] {
             assert!(!crate::config::valid_drive(&bad), "{}", bad.share);
         }
     }
@@ -988,10 +1446,24 @@ mod tests {
     #[test]
     fn defender_protection_not_switched_off() {
         use crate::windows::weakens_defender;
-        for (n, v) in [("DisableRealtimeMonitoring", "True"), ("DisableBehaviorMonitoring", "true"), ("MAPSReporting", "0"), ("SubmitSamplesConsent", "2"), ("PUAProtection", "0"), ("MemoryIntegrity", "0")] {
+        for (n, v) in [
+            ("DisableRealtimeMonitoring", "True"),
+            ("DisableBehaviorMonitoring", "true"),
+            ("MAPSReporting", "0"),
+            ("SubmitSamplesConsent", "2"),
+            ("PUAProtection", "0"),
+            ("MemoryIntegrity", "0"),
+        ] {
             assert!(weakens_defender(n, v), "{n}={v}");
         }
-        for (n, v) in [("DisableRealtimeMonitoring", "False"), ("MAPSReporting", "2"), ("PUAProtection", "1"), ("DisableCpuThrottleOnIdleScans", "True"), ("ScanAvgCPULoadFactor", "0"), ("MemoryIntegrity", "1")] {
+        for (n, v) in [
+            ("DisableRealtimeMonitoring", "False"),
+            ("MAPSReporting", "2"),
+            ("PUAProtection", "1"),
+            ("DisableCpuThrottleOnIdleScans", "True"),
+            ("ScanAvgCPULoadFactor", "0"),
+            ("MemoryIntegrity", "1"),
+        ] {
             assert!(!weakens_defender(n, v), "{n}={v}");
         }
     }
@@ -1000,7 +1472,13 @@ mod tests {
     fn installer_switches_from_the_list() {
         assert!(crate::install::switch_allowed("/verysilent"));
         assert!(crate::install::switch_allowed("/S"));
-        for bad in ["/LOADINF=x.inf", "/DIR=C:\\Windows", "INSTALLDIR=C:\\x", "&", "/TASKS=x"] {
+        for bad in [
+            "/LOADINF=x.inf",
+            "/DIR=C:\\Windows",
+            "INSTALLDIR=C:\\x",
+            "&",
+            "/TASKS=x",
+        ] {
             assert!(!crate::install::switch_allowed(bad), "{bad}");
         }
     }

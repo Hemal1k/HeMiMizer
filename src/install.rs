@@ -29,7 +29,16 @@ pub fn not_chosen() -> String {
 const AS_USER: &[&str] = &["spotify", "discord"];
 
 /// Programs with their own steps (their settings from the backup come after the installation).
-pub const OWN_STEPS: &[&str] = &["7zip", "vlc", "brave", "steam", "qbittorrent", "hemidock", "amd-chipset", "amd-gpu"];
+pub const OWN_STEPS: &[&str] = &[
+    "7zip",
+    "vlc",
+    "brave",
+    "steam",
+    "qbittorrent",
+    "hemidock",
+    "amd-chipset",
+    "amd-gpu",
+];
 
 fn done_file() -> PathBuf {
     sys::work_dir().join("installed.txt")
@@ -42,7 +51,11 @@ fn is_done(id: &str) -> bool {
 fn mark_done(id: &str) {
     use std::io::Write;
     let _ = std::fs::create_dir_all(sys::work_dir());
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(done_file()) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(done_file())
+    {
         let _ = writeln!(f, "{id}");
     }
 }
@@ -56,7 +69,9 @@ pub fn winget_ready(c: &Ctx) -> Result<(), String> {
         return Ok(());
     }
     c.log("Preparing winget");
-    let _ = sys::ps("Add-AppxPackage -RegisterByFamilyName -MainPackage Microsoft.DesktopAppInstaller_8wekyb3d8bbwe");
+    let _ = sys::ps(
+        "Add-AppxPackage -RegisterByFamilyName -MainPackage Microsoft.DesktopAppInstaller_8wekyb3d8bbwe",
+    );
     if sys::exec("winget.exe", &["--version"]).is_ok_and(|o| o.code == 0) {
         return Ok(());
     }
@@ -74,11 +89,22 @@ pub fn winget_ready(c: &Ctx) -> Result<(), String> {
 
 /// winget's exit codes that mean "it is there": already installed, no newer version.
 fn already(code: i32) -> bool {
-    matches!(code as u32, 0x8A15002B | 0x8A150061 | 0x8A15010D | 0x8A150109)
+    matches!(
+        code as u32,
+        0x8A15002B | 0x8A150061 | 0x8A15010D | 0x8A150109
+    )
 }
 
 fn winget_args<'a>(cmd: &'a str, id: &'a str, store: bool) -> Vec<&'a str> {
-    let mut a = vec![cmd, "--id", id, "--exact", "--accept-source-agreements", "--accept-package-agreements", "--disable-interactivity"];
+    let mut a = vec![
+        cmd,
+        "--id",
+        id,
+        "--exact",
+        "--accept-source-agreements",
+        "--accept-package-agreements",
+        "--disable-interactivity",
+    ];
     a.extend(["--source", if store { "msstore" } else { "winget" }]);
     a
 }
@@ -87,16 +113,29 @@ fn winget_install(c: &Ctx, item: &Item, id: &str, store: bool) -> Result<(), Str
     c.log(format!("{} {}", tr("Installing", "Instaluji"), item.name));
     let mut args = winget_args("install", id, store);
     args.push("--silent");
-    let out = if AS_USER.contains(&item.id) { as_user("winget.exe", &args)? } else { sys::exec("winget.exe", &args)? };
+    let out = if AS_USER.contains(&item.id) {
+        as_user("winget.exe", &args)?
+    } else {
+        sys::exec("winget.exe", &args)?
+    };
     if out.code == 0 || already(out.code) {
         Ok(())
     } else {
-        Err(format!("winget {} {:#X}: {}", tr("ended with code", "skončil s kódem"), out.code as u32, last_line(&out.text)))
+        Err(format!(
+            "winget {} {:#X}: {}",
+            tr("ended with code", "skončil s kódem"),
+            out.code as u32,
+            last_line(&out.text)
+        ))
     }
 }
 
 fn last_line(text: &str) -> String {
-    text.lines().map(str::trim).rfind(|l| !l.is_empty() && !l.chars().all(|c| "-\\|/█▒ ".contains(c))).unwrap_or("").to_string()
+    text.lines()
+        .map(str::trim)
+        .rfind(|l| !l.is_empty() && !l.chars().all(|c| "-\\|/█▒ ".contains(c)))
+        .unwrap_or("")
+        .to_string()
 }
 
 /// Runs a program as the signed-in user without administrator rights (a scheduled task with the limited token)
@@ -104,26 +143,53 @@ fn last_line(text: &str) -> String {
 /// read).
 fn as_user(exe: &str, args: &[&str]) -> Result<sys::Output, String> {
     const TASK: &str = "HeMiMizer-as-user";
-    let line = std::iter::once(format!("\"{exe}\"")).chain(args.iter().map(|a| if a.contains(' ') { format!("\"{a}\"") } else { a.to_string() })).collect::<Vec<_>>().join(" ");
+    let line = std::iter::once(format!("\"{exe}\""))
+        .chain(args.iter().map(|a| {
+            if a.contains(' ') {
+                format!("\"{a}\"")
+            } else {
+                a.to_string()
+            }
+        }))
+        .collect::<Vec<_>>()
+        .join(" ");
     // the task of this user (the one signed in) with the limited token: the installer runs without administrator rights
-    sys::run("schtasks.exe", &["/create", "/tn", TASK, "/tr", &line, "/sc", "once", "/st", "00:00", "/rl", "LIMITED", "/f"])?;
+    sys::run(
+        "schtasks.exe",
+        &[
+            "/create", "/tn", TASK, "/tr", &line, "/sc", "once", "/st", "00:00", "/rl", "LIMITED",
+            "/f",
+        ],
+    )?;
     sys::run("schtasks.exe", &["/run", "/tn", TASK])?;
     // running until the task is no longer "Running" (at most 20 minutes)
     std::thread::sleep(std::time::Duration::from_secs(3));
     for _ in 0..400 {
-        let q = sys::exec("schtasks.exe", &["/query", "/tn", TASK, "/fo", "list"]).map(|o| o.text).unwrap_or_default();
+        let q = sys::exec("schtasks.exe", &["/query", "/tn", TASK, "/fo", "list"])
+            .map(|o| o.text)
+            .unwrap_or_default();
         if !q.contains("Running") && !q.contains("Spuštěno") {
             break;
         }
         std::thread::sleep(std::time::Duration::from_secs(3));
     }
     // the exit code of the program (an unsigned number, e.g. 2316632107 = 0x8A15002B of winget)
-    let code = sys::ps(&format!("(Get-ScheduledTaskInfo -TaskName '{TASK}').LastTaskResult"))
-        .ok()
-        .and_then(|t| t.trim().lines().last().and_then(|l| l.trim().parse::<i64>().ok()))
-        .map_or(0, |c| c as u32 as i32);
+    let code = sys::ps(&format!(
+        "(Get-ScheduledTaskInfo -TaskName '{TASK}').LastTaskResult"
+    ))
+    .ok()
+    .and_then(|t| {
+        t.trim()
+            .lines()
+            .last()
+            .and_then(|l| l.trim().parse::<i64>().ok())
+    })
+    .map_or(0, |c| c as u32 as i32);
     let _ = sys::exec("schtasks.exe", &["/delete", "/tn", TASK, "/f"]);
-    Ok(sys::Output { code, text: String::new() })
+    Ok(sys::Output {
+        code,
+        text: String::new(),
+    })
 }
 
 // ---------------------------------------------------------------- the installers of the backup
@@ -145,7 +211,15 @@ pub fn download(item: &Item, log: &dyn Fn(String)) -> Result<(), String> {
             let mut args = winget_args("download", id, false);
             args.extend(["--download-directory", &d]);
             let out = sys::exec("winget.exe", &args)?;
-            if out.code == 0 { Ok(()) } else { Err(format!("winget {:#X}: {}", out.code as u32, last_line(&out.text))) }
+            if out.code == 0 {
+                Ok(())
+            } else {
+                Err(format!(
+                    "winget {:#X}: {}",
+                    out.code as u32,
+                    last_line(&out.text)
+                ))
+            }
         }
         Source::GitHub(repo, asset) => {
             log(format!("{} {}", tr("Downloading", "Stahuji"), item.name));
@@ -159,14 +233,19 @@ pub fn download(item: &Item, log: &dyn Fn(String)) -> Result<(), String> {
             let (url, name) = release_asset(repo, end)?;
             sys::download(&url, &dir.join(name), None)
         }
-        Source::Store(_) => Err("a Microsoft Store app – it is installed on the new PC from the internet".into()),
+        Source::Store(_) => {
+            Err("a Microsoft Store app – it is installed on the new PC from the internet".into())
+        }
         Source::Own => Ok(()),
     }
 }
 
 /// The asset of the newest release of `repo` whose name ends with `end`: (download link, file name).
 fn release_asset(repo: &str, end: &str) -> Result<(String, String), String> {
-    let text = sys::fetch(&format!("https://api.github.com/repos/{repo}/releases/latest"), None)?;
+    let text = sys::fetch(
+        &format!("https://api.github.com/repos/{repo}/releases/latest"),
+        None,
+    )?;
     let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     v["assets"]
         .as_array()
@@ -174,7 +253,12 @@ fn release_asset(repo: &str, end: &str) -> Result<(String, String), String> {
         .flatten()
         .find_map(|a| {
             let name = a["name"].as_str()?;
-            name.ends_with(end).then(|| (a["browser_download_url"].as_str().unwrap_or("").to_string(), name.to_string()))
+            name.ends_with(end).then(|| {
+                (
+                    a["browser_download_url"].as_str().unwrap_or("").to_string(),
+                    name.to_string(),
+                )
+            })
         })
         .filter(|(u, _)| !u.is_empty())
         .ok_or_else(|| format!("{repo}: no *{end} in the newest release"))
@@ -187,16 +271,45 @@ fn github_url(repo: &str, asset: &str) -> String {
 /// Installs from the installer the backup downloaded; Ok(false) = there is none (or it cannot be run offline).
 fn install_offline(c: &Ctx, item: &Item) -> Result<bool, String> {
     let dir = offline_dir(item.id);
-    let Ok(rd) = std::fs::read_dir(&dir) else { return Ok(false) };
+    let Ok(rd) = std::fs::read_dir(&dir) else {
+        return Ok(false);
+    };
     let files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-    let yaml = files.iter().find(|f| f.extension().is_some_and(|x| x.eq_ignore_ascii_case("yaml")));
-    let installer = files.iter().find(|f| f.extension().is_some_and(|x| ["exe", "msi", "msix", "msixbundle", "appx"].iter().any(|e| x.eq_ignore_ascii_case(e))));
-    let Some(installer) = installer else { return Ok(false) };
-    c.log(format!("{} {} ({})", tr("Installing", "Instaluji"), item.name, tr("from the backup", "ze zálohy")));
-    let manifest = yaml.and_then(|y| std::fs::read_to_string(y).ok()).unwrap_or_default();
-    let kind = field(&manifest, "InstallerType").unwrap_or_else(|| if matches!(item.source, Source::GitHub(..)) { "inno".into() } else { String::new() });
+    let yaml = files.iter().find(|f| {
+        f.extension()
+            .is_some_and(|x| x.eq_ignore_ascii_case("yaml"))
+    });
+    let installer = files.iter().find(|f| {
+        f.extension().is_some_and(|x| {
+            ["exe", "msi", "msix", "msixbundle", "appx"]
+                .iter()
+                .any(|e| x.eq_ignore_ascii_case(e))
+        })
+    });
+    let Some(installer) = installer else {
+        return Ok(false);
+    };
+    c.log(format!(
+        "{} {} ({})",
+        tr("Installing", "Instaluji"),
+        item.name,
+        tr("from the backup", "ze zálohy")
+    ));
+    let manifest = yaml
+        .and_then(|y| std::fs::read_to_string(y).ok())
+        .unwrap_or_default();
+    let kind = field(&manifest, "InstallerType").unwrap_or_else(|| {
+        if matches!(item.source, Source::GitHub(..)) {
+            "inno".into()
+        } else {
+            String::new()
+        }
+    });
     let file = installer.display().to_string();
-    let ext = installer.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let ext = installer
+        .extension()
+        .map(|x| x.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
     // the switches of the manifest next to the installer: only known silent-install switches (audit 2026-11-24 – the
     // backup is not checked by anyone, and the installer runs as administrator)
     let switches = |default: &str| {
@@ -205,15 +318,23 @@ fn install_offline(c: &Ctx, item: &Item) -> Result<bool, String> {
             s.push(' ');
             s.push_str(&custom);
         }
-        let (ok, refused): (Vec<&str>, Vec<&str>) = s.split_whitespace().partition(|a| switch_allowed(a));
+        let (ok, refused): (Vec<&str>, Vec<&str>) =
+            s.split_whitespace().partition(|a| switch_allowed(a));
         if !refused.is_empty() {
-            sys::log(&format!("installer switches of the backup left out: {}", refused.join(" ")));
+            sys::log(&format!(
+                "installer switches of the backup left out: {}",
+                refused.join(" ")
+            ));
         }
         ok.join(" ")
     };
     let split = |s: String| s.split_whitespace().map(String::from).collect::<Vec<_>>();
     let r = match (kind.as_str(), ext.as_str()) {
-        (_, "msix" | "msixbundle" | "appx") | ("msix" | "appx", _) => sys::ps(&format!("Add-AppxPackage -Path '{}'", file.replace('\'', "''"))).map(|_| ()),
+        (_, "msix" | "msixbundle" | "appx") | ("msix" | "appx", _) => sys::ps(&format!(
+            "Add-AppxPackage -Path '{}'",
+            file.replace('\'', "''")
+        ))
+        .map(|_| ()),
         ("msi" | "wix", _) | (_, "msi") => {
             let mut a = vec!["/i".to_string(), file.clone()];
             a.extend(split(switches("/quiet /norestart")));
@@ -239,9 +360,20 @@ fn install_offline(c: &Ctx, item: &Item) -> Result<bool, String> {
             let a: Vec<&str> = a.iter().map(String::as_str).collect();
             if AS_USER.contains(&item.id) {
                 as_user(&file, &a).and_then(|o| {
-                    if o.code == 0 || o.code == 3010 { Ok(()) } else { Err(format!("{} {} {:#X}", item.name, tr("ended with code", "skončil s kódem"), o.code as u32)) }
+                    if o.code == 0 || o.code == 3010 {
+                        Ok(())
+                    } else {
+                        Err(format!(
+                            "{} {} {:#X}",
+                            item.name,
+                            tr("ended with code", "skončil s kódem"),
+                            o.code as u32
+                        ))
+                    }
                 })
-            } else { sys::run(&file, &a).map(|_| ()) }
+            } else {
+                sys::run(&file, &a).map(|_| ())
+            }
         }
     };
     r.map(|()| true)
@@ -250,10 +382,43 @@ fn install_offline(c: &Ctx, item: &Item) -> Result<bool, String> {
 /// The switches of a silent install a manifest of the backup may give (Inno Setup, NSIS, MSI, WiX Burn and the usual
 /// ones of other installers); compared without regard to case.
 const SWITCHES: &[&str] = &[
-    "/S", "/SILENT", "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/NOCANCEL", "/CLOSEAPPLICATIONS", "/NORESTARTAPPLICATIONS",
-    "/NOICONS", "/ALLUSERS", "/CURRENTUSER", "/quiet", "/qn", "/qb", "/passive", "/norestart", "/install", "/q", "/silent", "/sAll", "/rs",
-    "/rps", "/msi", "-s", "-q", "--silent", "--quiet", "--norestart", "--no-restart", "--install", "-silent", "REBOOT=ReallySuppress",
-    "ALLUSERS=1", "ALLUSERS=2", "MSIINSTALLPERUSER=1", "MSIINSTALLPERUSER=\"\"",
+    "/S",
+    "/SILENT",
+    "/VERYSILENT",
+    "/SUPPRESSMSGBOXES",
+    "/NORESTART",
+    "/SP-",
+    "/NOCANCEL",
+    "/CLOSEAPPLICATIONS",
+    "/NORESTARTAPPLICATIONS",
+    "/NOICONS",
+    "/ALLUSERS",
+    "/CURRENTUSER",
+    "/quiet",
+    "/qn",
+    "/qb",
+    "/passive",
+    "/norestart",
+    "/install",
+    "/q",
+    "/silent",
+    "/sAll",
+    "/rs",
+    "/rps",
+    "/msi",
+    "-s",
+    "-q",
+    "--silent",
+    "--quiet",
+    "--norestart",
+    "--no-restart",
+    "--install",
+    "-silent",
+    "REBOOT=ReallySuppress",
+    "ALLUSERS=1",
+    "ALLUSERS=2",
+    "MSIINSTALLPERUSER=1",
+    "MSIINSTALLPERUSER=\"\"",
 ];
 
 pub fn switch_allowed(a: &str) -> bool {
@@ -264,7 +429,9 @@ pub fn switch_allowed(a: &str) -> bool {
 fn field(yaml: &str, name: &str) -> Option<String> {
     yaml.lines().find_map(|l| {
         let t = l.trim_start().trim_start_matches("- ");
-        t.strip_prefix(&format!("{name}:")).map(|v| v.trim().trim_matches(['\'', '"']).to_string()).filter(|v| !v.is_empty())
+        t.strip_prefix(&format!("{name}:"))
+            .map(|v| v.trim().trim_matches(['\'', '"']).to_string())
+            .filter(|v| !v.is_empty())
     })
 }
 
@@ -298,7 +465,16 @@ pub fn ensure(c: &Ctx, id: &str) -> Result<bool, String> {
             let file = sys::work_dir().join(asset);
             sys::download(&github_url(repo, asset), &file, None)?;
             c.log(format!("{} {}", tr("Installing", "Instaluji"), item.name));
-            sys::run(&file.display().to_string(), &["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/ALLUSERS"])?;
+            sys::run(
+                &file.display().to_string(),
+                &[
+                    "/VERYSILENT",
+                    "/SUPPRESSMSGBOXES",
+                    "/NORESTART",
+                    "/SP-",
+                    "/ALLUSERS",
+                ],
+            )?;
         }
         Source::Release(repo, end) => {
             c.log(format!("{} {}", tr("Downloading", "Stahuji"), item.name));
@@ -306,7 +482,10 @@ pub fn ensure(c: &Ctx, id: &str) -> Result<bool, String> {
             let file = sys::work_dir().join(&name);
             sys::download(&url, &file, None)?;
             c.log(format!("{} {}", tr("Installing", "Instaluji"), item.name));
-            sys::run("msiexec.exe", &["/i", &file.display().to_string(), "/quiet", "/norestart"])?;
+            sys::run(
+                "msiexec.exe",
+                &["/i", &file.display().to_string(), "/quiet", "/norestart"],
+            )?;
             sys::remove_file(&file);
         }
         Source::Own => return Ok(false),
@@ -318,7 +497,12 @@ pub fn ensure(c: &Ctx, id: &str) -> Result<bool, String> {
 /// The step "Programs from the wizard": everything chosen that has no step of its own.
 pub fn programs(c: &Ctx) -> Res {
     let plan = plan();
-    let todo: Vec<&Item> = plan.apps.iter().filter_map(|id| catalog::find(id)).filter(|i| !OWN_STEPS.contains(&i.id)).collect();
+    let todo: Vec<&Item> = plan
+        .apps
+        .iter()
+        .filter_map(|id| catalog::find(id))
+        .filter(|i| !OWN_STEPS.contains(&i.id))
+        .collect();
     if todo.is_empty() {
         return Ok("Nothing chosen".into());
     }
@@ -335,8 +519,20 @@ pub fn programs(c: &Ctx) -> Res {
     if later > 0 {
         return Err(NEEDS_INTERNET.into());
     }
-    let text = format!("{} {new}{}", "Installed:", if had > 0 { format!(", already there: {had}") } else { String::new() });
-    if failed.is_empty() { Ok(text) } else { Err(format!("{text}\n{}", failed.join("\n"))) }
+    let text = format!(
+        "{} {new}{}",
+        "Installed:",
+        if had > 0 {
+            format!(", already there: {had}")
+        } else {
+            String::new()
+        }
+    );
+    if failed.is_empty() {
+        Ok(text)
+    } else {
+        Err(format!("{text}\n{}", failed.join("\n")))
+    }
 }
 
 /// The backup (offline): the installers of everything chosen into the backup.

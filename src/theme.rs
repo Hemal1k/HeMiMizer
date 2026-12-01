@@ -4,17 +4,22 @@
 //! Light / dark and the accent: the own setting of the app, else Windows (no longer the settings of HeMiDock – they
 //! changed every HeMi app at once).
 
-use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle};
+use eframe::egui::{
+    self, Color32, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle,
+};
 use eframe::epaint::text::VariationCoords;
 use std::ptr::null_mut;
 use std::sync::Arc;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Graphics::Dwm::{
-    DWMSBT_MAINWINDOW, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_TEXT_COLOR,
-    DWMWA_USE_IMMERSIVE_DARK_MODE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
+    DWMSBT_MAINWINDOW, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT, DWMWA_SYSTEMBACKDROP_TYPE,
+    DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmExtendFrameIntoClientArea,
+    DwmSetWindowAttribute,
+};
+use windows_sys::Win32::System::Registry::{
+    HKEY_CURRENT_USER, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RegGetValueW,
 };
 use windows_sys::Win32::UI::Controls::MARGINS;
-use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RegGetValueW};
 
 pub const SEMIBOLD: &str = "semibold";
 pub const DISPLAY: &str = "display";
@@ -207,7 +212,15 @@ fn reg_dword(key: &str, value: &str) -> Option<u32> {
     let mut size = 4u32;
     // SAFETY: the strings end with a NUL; only a DWORD (4 bytes, `size`) is written into `data`
     let r = unsafe {
-        RegGetValueW(HKEY_CURRENT_USER, k.as_ptr(), v.as_ptr(), RRF_RT_REG_DWORD, null_mut(), &mut data as *mut u32 as _, &mut size)
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            k.as_ptr(),
+            v.as_ptr(),
+            RRF_RT_REG_DWORD,
+            null_mut(),
+            &mut data as *mut u32 as _,
+            &mut size,
+        )
     };
     (r == 0).then_some(data)
 }
@@ -218,7 +231,15 @@ fn reg_binary(key: &str, value: &str) -> Option<Vec<u8>> {
     let mut size = data.len() as u32;
     // SAFETY: the strings end with a NUL; `size` is the length of `data`, the call writes at most that many bytes
     let r = unsafe {
-        RegGetValueW(HKEY_CURRENT_USER, k.as_ptr(), v.as_ptr(), RRF_RT_REG_BINARY, null_mut(), data.as_mut_ptr() as _, &mut size)
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            k.as_ptr(),
+            v.as_ptr(),
+            RRF_RT_REG_BINARY,
+            null_mut(),
+            data.as_mut_ptr() as _,
+            &mut size,
+        )
     };
     (r == 0).then(|| {
         data.truncate(size as usize);
@@ -237,7 +258,15 @@ fn setting<'a>(json: &'a str, key: &str) -> Option<&'a str> {
 
 fn shades(base: Color32) -> [Color32; 7] {
     let (w, b) = (Color32::WHITE, Color32::BLACK);
-    [mix(base, w, 0.72), mix(base, w, 0.5), mix(base, w, 0.25), base, mix(base, b, 0.2), mix(base, b, 0.4), mix(base, b, 0.6)]
+    [
+        mix(base, w, 0.72),
+        mix(base, w, 0.5),
+        mix(base, w, 0.25),
+        base,
+        mix(base, b, 0.2),
+        mix(base, b, 0.4),
+        mix(base, b, 0.6),
+    ]
 }
 
 /// `mode`: the theme chosen in the settings (0 automatic – HeMiDock, else Windows; 1 light; 2 dark).
@@ -245,7 +274,9 @@ pub fn read_source(mode: u8) -> Source {
     // each app has its own look (the user, 2026-11-19: the theme of HeMiDock changed HeMi Launcher too): the settings of
     // HeMiDock are not read any more – "as Windows" is the light / dark mode and the accent colour of Windows
     let hemidock = String::new();
-    let theme_mode = setting(&hemidock, "ThemeMode").and_then(|v| v.parse::<i32>().ok()).unwrap_or(0);
+    let theme_mode = setting(&hemidock, "ThemeMode")
+        .and_then(|v| v.parse::<i32>().ok())
+        .unwrap_or(0);
     let theme_mode = match mode {
         1 | 2 => mode as i32,
         _ => theme_mode,
@@ -253,7 +284,14 @@ pub fn read_source(mode: u8) -> Source {
     let light = match theme_mode {
         1 => true,
         2 => false,
-        _ => reg_dword(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme").unwrap_or(1) != 0,
+        _ => {
+            reg_dword(
+                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+                "AppsUseLightTheme",
+            )
+            .unwrap_or(1)
+                != 0
+        }
     };
 
     let own = (setting(&hemidock, "AccentMode") == Some("1"))
@@ -264,8 +302,13 @@ pub fn read_source(mode: u8) -> Source {
 
     let accent = match own {
         Some(c) => shades(c),
-        None => match reg_binary(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent", "AccentPalette") {
-            Some(p) if p.len() >= 28 => std::array::from_fn(|i| rgb(p[i * 4], p[i * 4 + 1], p[i * 4 + 2])),
+        None => match reg_binary(
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent",
+            "AccentPalette",
+        ) {
+            Some(p) if p.len() >= 28 => {
+                std::array::from_fn(|i| rgb(p[i * 4], p[i * 4 + 1], p[i * 4 + 2]))
+            }
             _ => shades(rgb(0x00, 0x78, 0xD4)),
         },
     };
@@ -279,7 +322,11 @@ pub fn install_fonts(ctx: &egui::Context) {
     let mut defs = FontDefinitions::default();
     let fonts = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()) + r"\Fonts\";
     let read = |name: &str| std::fs::read(format!("{fonts}{name}")).ok();
-    let fallback: Vec<String> = defs.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    let fallback: Vec<String> = defs
+        .families
+        .get(&FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
 
     let mut body = Vec::new();
     let mut semi = Vec::new();
@@ -296,10 +343,12 @@ pub fn install_fonts(ctx: &egui::Context) {
         semi.push(add("segoe-semibold", 600.0, 10.5));
         disp.push(add("segoe-display", 600.0, 28.0));
     } else if let Some(ui) = read("segoeui.ttf") {
-        defs.font_data.insert("segoe".into(), Arc::new(FontData::from_owned(ui)));
+        defs.font_data
+            .insert("segoe".into(), Arc::new(FontData::from_owned(ui)));
         body.push("segoe".into());
         let sb = read("seguisb.ttf").map(|b| {
-            defs.font_data.insert("segoe-semibold".into(), Arc::new(FontData::from_owned(b)));
+            defs.font_data
+                .insert("segoe-semibold".into(), Arc::new(FontData::from_owned(b)));
             "segoe-semibold".to_string()
         });
         semi.extend(sb.clone().or(Some("segoe".into())));
@@ -308,7 +357,8 @@ pub fn install_fonts(ctx: &egui::Context) {
     let icons = read("SegoeIcons.ttf").or_else(|| read("segmdl2.ttf"));
     let mut icon_family = Vec::new();
     if let Some(i) = icons {
-        defs.font_data.insert("fluent-icons".into(), Arc::new(FontData::from_owned(i)));
+        defs.font_data
+            .insert("fluent-icons".into(), Arc::new(FontData::from_owned(i)));
         icon_family.push("fluent-icons".to_string());
     }
 
@@ -316,15 +366,23 @@ pub fn install_fonts(ctx: &egui::Context) {
         v.extend(fallback.iter().cloned());
         v
     };
-    defs.families.insert(FontFamily::Proportional, with_fallback(body));
-    defs.families.insert(FontFamily::Name(SEMIBOLD.into()), with_fallback(semi));
-    defs.families.insert(FontFamily::Name(DISPLAY.into()), with_fallback(disp));
-    defs.families.insert(FontFamily::Name(ICONS.into()), with_fallback(icon_family));
+    defs.families
+        .insert(FontFamily::Proportional, with_fallback(body));
+    defs.families
+        .insert(FontFamily::Name(SEMIBOLD.into()), with_fallback(semi));
+    defs.families
+        .insert(FontFamily::Name(DISPLAY.into()), with_fallback(disp));
+    defs.families
+        .insert(FontFamily::Name(ICONS.into()), with_fallback(icon_family));
     ctx.set_fonts(defs);
 }
 
 pub fn apply(ctx: &egui::Context, p: &Palette) {
-    ctx.set_theme(if p.light { egui::Theme::Light } else { egui::Theme::Dark });
+    ctx.set_theme(if p.light {
+        egui::Theme::Light
+    } else {
+        egui::Theme::Dark
+    });
     ctx.all_styles_mut(|s| {
         s.text_styles = [
             (TextStyle::Small, body(12.0)),
@@ -353,9 +411,19 @@ pub fn apply(ctx: &egui::Context, p: &Palette) {
         v.override_text_color = Some(p.text);
         v.selection.bg_fill = p.accent.gamma_multiply(0.45);
         v.selection.stroke = Stroke::new(1.0, p.accent_text);
-        let shadow = egui::Shadow { offset: [0, 8], blur: 28, spread: 0, color: Color32::from_black_alpha(if p.light { 38 } else { 110 }) };
+        let shadow = egui::Shadow {
+            offset: [0, 8],
+            blur: 28,
+            spread: 0,
+            color: Color32::from_black_alpha(if p.light { 38 } else { 110 }),
+        };
         v.window_shadow = shadow;
-        v.popup_shadow = egui::Shadow { offset: [0, 4], blur: 14, spread: 0, color: shadow.color };
+        v.popup_shadow = egui::Shadow {
+            offset: [0, 4],
+            blur: 14,
+            spread: 0,
+            color: shadow.color,
+        };
 
         let w = &mut v.widgets;
         for (state, fill) in [
@@ -393,15 +461,42 @@ pub fn style_window(hwnd: isize, p: &Palette) -> bool {
     // SAFETY: `hwnd` is the window of this app (not null, checked above); every attribute gets a pointer to a
     // local of the 4 bytes it expects
     unsafe {
-        DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE as _, &dark as *const i32 as _, 4);
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE as _,
+            &dark as *const i32 as _,
+            4,
+        );
         let backdrop: i32 = DWMSBT_MAINWINDOW;
-        let mica = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE as _, &backdrop as *const i32 as _, 4) == 0;
+        let mica = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE as _,
+            &backdrop as *const i32 as _,
+            4,
+        ) == 0;
         // the title bar: the default colours let Mica through; without Mica the colour of the window
-        let (caption, text) = if mica { (DWMWA_COLOR_DEFAULT, DWMWA_COLOR_DEFAULT) } else { (colorref(p.bg), colorref(p.text)) };
-        DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR as _, &caption as *const u32 as _, 4);
+        let (caption, text) = if mica {
+            (DWMWA_COLOR_DEFAULT, DWMWA_COLOR_DEFAULT)
+        } else {
+            (colorref(p.bg), colorref(p.text))
+        };
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CAPTION_COLOR as _,
+            &caption as *const u32 as _,
+            4,
+        );
         DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR as _, &text as *const u32 as _, 4);
         let m = if mica { -1 } else { 0 };
-        DwmExtendFrameIntoClientArea(hwnd, &MARGINS { cxLeftWidth: m, cxRightWidth: m, cyTopHeight: m, cyBottomHeight: m });
+        DwmExtendFrameIntoClientArea(
+            hwnd,
+            &MARGINS {
+                cxLeftWidth: m,
+                cxRightWidth: m,
+                cyTopHeight: m,
+                cyBottomHeight: m,
+            },
+        );
         mica
     }
 }

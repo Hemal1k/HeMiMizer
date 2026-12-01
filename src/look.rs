@@ -25,13 +25,23 @@ pub struct Look {
 
 impl Default for Look {
     fn default() -> Self {
-        Look { theme: 0, language: 0, no_updates: false, update_hours: DEFAULT_UPDATE_HOURS, logging: false }
+        Look {
+            theme: 0,
+            language: 0,
+            no_updates: false,
+            update_hours: DEFAULT_UPDATE_HOURS,
+            logging: false,
+        }
     }
 }
 
 /// %AppData%\HeMi\HeMiMizer: appearance.ini, and the log of the released HeMiMizer when Logging is on.
 pub fn dir() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("HeMi").join("HeMiMizer"))
+    Some(
+        PathBuf::from(std::env::var_os("APPDATA")?)
+            .join("HeMi")
+            .join("HeMiMizer"),
+    )
 }
 
 fn file() -> Option<PathBuf> {
@@ -40,7 +50,11 @@ fn file() -> Option<PathBuf> {
 
 /// The hours as saved; anything not offered is the default.
 fn parse_update_hours(v: &str) -> u8 {
-    v.trim().parse::<u8>().ok().filter(|h| UPDATE_HOURS.contains(h)).unwrap_or(DEFAULT_UPDATE_HOURS)
+    v.trim()
+        .parse::<u8>()
+        .ok()
+        .filter(|h| UPDATE_HOURS.contains(h))
+        .unwrap_or(DEFAULT_UPDATE_HOURS)
 }
 
 impl Look {
@@ -71,7 +85,10 @@ impl Look {
     }
 
     pub fn load() -> Look {
-        file().and_then(|f| std::fs::read_to_string(f).ok()).map(|t| Look::parse(&t)).unwrap_or_default()
+        file()
+            .and_then(|f| std::fs::read_to_string(f).ok())
+            .map(|t| Look::parse(&t))
+            .unwrap_or_default()
     }
 
     pub fn save(&self) {
@@ -85,7 +102,8 @@ impl Look {
 
     /// The pause between two questions to GitHub while HeMiMizer runs; None = only at the start.
     pub fn update_interval(&self) -> Option<std::time::Duration> {
-        (self.update_hours > 0).then(|| std::time::Duration::from_secs(u64::from(self.update_hours) * 3600))
+        (self.update_hours > 0)
+            .then(|| std::time::Duration::from_secs(u64::from(self.update_hours) * 3600))
     }
 }
 
@@ -96,20 +114,40 @@ mod tests {
     #[test]
     fn update_hours_default_and_round_trip() {
         // an appearance.ini from before the choice: every 6 hours
-        assert_eq!(Look::parse("Theme=1\nLanguage=0\nUpdates=1\n").update_hours, 6);
+        assert_eq!(
+            Look::parse("Theme=1\nLanguage=0\nUpdates=1\n").update_hours,
+            6
+        );
         assert_eq!(Look::parse("UpdateHours=5\n").update_hours, 6);
         assert_eq!(Look::parse("UpdateHours=x\n").update_hours, 6);
         for h in UPDATE_HOURS {
-            let l = Look { update_hours: h, no_updates: true, ..Look::default() };
+            let l = Look {
+                update_hours: h,
+                no_updates: true,
+                ..Look::default()
+            };
             assert_eq!(Look::parse(&l.text()), l);
         }
-        assert_eq!(Look { update_hours: 0, ..Look::default() }.update_interval(), None);
+        assert_eq!(
+            Look {
+                update_hours: 0,
+                ..Look::default()
+            }
+            .update_interval(),
+            None
+        );
         // the log: off when not saved (older appearance.ini), kept both ways
         assert!(!Look::parse("Theme=1\nLanguage=0\nUpdates=1\n").logging);
         for on in [false, true] {
-            let l = Look { logging: on, ..Look::default() };
+            let l = Look {
+                logging: on,
+                ..Look::default()
+            };
             assert_eq!(Look::parse(&l.text()), l);
         }
-        assert_eq!(Look::default().update_interval(), Some(std::time::Duration::from_secs(6 * 3600)));
+        assert_eq!(
+            Look::default().update_interval(),
+            Some(std::time::Duration::from_secs(6 * 3600))
+        );
     }
 }

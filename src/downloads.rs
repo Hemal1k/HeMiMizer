@@ -33,7 +33,11 @@ fn manifest() -> PathBuf {
 fn record(id: &str, file: &std::path::Path, version: &str) {
     use std::io::Write;
     let _ = std::fs::create_dir_all(sys::work_dir());
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(manifest()) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(manifest())
+    {
         let _ = writeln!(f, "{id}|{}|{version}", file.display());
     }
 }
@@ -43,7 +47,8 @@ pub fn prepared(id: &str) -> Option<(PathBuf, String)> {
     let text = std::fs::read_to_string(manifest()).ok()?;
     text.lines().rev().find_map(|l| {
         let p: Vec<&str> = l.splitn(3, '|').collect();
-        (p.len() == 3 && p[0] == id && std::path::Path::new(p[1]).exists()).then(|| (PathBuf::from(p[1]), p[2].to_string()))
+        (p.len() == 3 && p[0] == id && std::path::Path::new(p[1]).exists())
+            .then(|| (PathBuf::from(p[1]), p[2].to_string()))
     })
 }
 
@@ -51,13 +56,25 @@ fn plan() -> Vec<Planned> {
     // the programs of the wizard are downloaded by winget as they are installed; here only the runtimes
     let mut v: Vec<Planned> = Vec::new();
     for (id, name, url) in programs::runtime_downloads(false) {
-        v.push(Planned { id, name, installed: "", resolve: Box::new(move || Ok((url.clone(), String::new()))) });
+        v.push(Planned {
+            id,
+            name,
+            installed: "",
+            resolve: Box::new(move || Ok((url.clone(), String::new()))),
+        });
     }
     v
 }
 
 fn file_name(url: &str) -> String {
-    url.split(['?', '#']).next().unwrap_or(url).trim_end_matches("/download").rsplit('/').next().unwrap_or("setup.exe").to_string()
+    url.split(['?', '#'])
+        .next()
+        .unwrap_or(url)
+        .trim_end_matches("/download")
+        .rsplit('/')
+        .next()
+        .unwrap_or("setup.exe")
+        .to_string()
 }
 
 /// Downloads one; Ok(false) = not needed (the newest is installed).
@@ -75,7 +92,15 @@ fn fetch(c: &Ctx, p: &Planned) -> Result<bool, String> {
         return Ok(false);
     }
     let name = file_name(&url);
-    let file = sys::work_dir().join(format!("{}-{}", p.id, if name.to_lowercase().ends_with(".exe") { name } else { format!("{name}.exe") }));
+    let file = sys::work_dir().join(format!(
+        "{}-{}",
+        p.id,
+        if name.to_lowercase().ends_with(".exe") {
+            name
+        } else {
+            format!("{name}.exe")
+        }
+    ));
     sys::download(&url, &file, None)?;
     record(&p.id, &file, &version);
     Ok(true)
@@ -99,7 +124,12 @@ pub fn download_all(c: &Ctx) -> Res {
         }
         // the window shows them; the user chooses files by hand, tries again, or goes on without them
         *REPLY.lock().unwrap() = None;
-        c.need_files(failed.iter().map(|(i, e)| (plan[*i].id.clone(), plan[*i].name.clone(), e.clone())).collect());
+        c.need_files(
+            failed
+                .iter()
+                .map(|(i, e)| (plan[*i].id.clone(), plan[*i].name.clone(), e.clone()))
+                .collect(),
+        );
         let reply = loop {
             if let Some(r) = REPLY.lock().unwrap().take() {
                 break r;
@@ -110,7 +140,12 @@ pub fn download_all(c: &Ctx) -> Res {
             Reply::Retry => pending = failed.iter().map(|(i, _)| *i).collect(),
             Reply::Continue(files) => {
                 for (id, path) in files {
-                    let target = sys::work_dir().join(format!("{id}-{}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+                    let target = sys::work_dir().join(format!(
+                        "{id}-{}",
+                        path.file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default()
+                    ));
                     if std::fs::copy(&path, &target).is_ok() {
                         record(&id, &target, "");
                         sys::log(&format!("{id}: chosen by hand {}", path.display()));
@@ -128,8 +163,19 @@ pub fn download_all(c: &Ctx) -> Res {
     Ok(format!(
         "{} {done}{}{}",
         tr("Downloaded:", "Staženo:"),
-        if skipped > 0 { format!(", {} {skipped}", tr("already the newest:", "už nejnovější:")) } else { String::new() },
-        if by_hand > 0 { format!(", {} {by_hand}", tr("chosen by hand:", "vybráno ručně:")) } else { String::new() }
+        if skipped > 0 {
+            format!(
+                ", {} {skipped}",
+                tr("already the newest:", "už nejnovější:")
+            )
+        } else {
+            String::new()
+        },
+        if by_hand > 0 {
+            format!(", {} {by_hand}", tr("chosen by hand:", "vybráno ručně:"))
+        } else {
+            String::new()
+        }
     ))
 }
 
@@ -152,7 +198,11 @@ pub fn prepared_ids(prefix: &str) -> Vec<String> {
 pub fn import_offline(c: &Ctx) -> Res {
     let list = crate::backup::offline();
     if list.is_empty() {
-        return Ok(tr("No installers in the backup – they are downloaded later", "V záloze nejsou instalační programy – stáhnou se později").into());
+        return Ok(tr(
+            "No installers in the backup – they are downloaded later",
+            "V záloze nejsou instalační programy – stáhnou se později",
+        )
+        .into());
     }
     let mut n = 0;
     for (id, file, version) in list {
@@ -160,11 +210,20 @@ pub fn import_offline(c: &Ctx) -> Res {
             continue;
         }
         let target = sys::work_dir().join(file.file_name().unwrap_or_default());
-        c.log(format!("{} {}", tr("Copying", "Kopíruji"), file.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()));
+        c.log(format!(
+            "{} {}",
+            tr("Copying", "Kopíruji"),
+            file.file_name()
+                .map(|f| f.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        ));
         if std::fs::copy(&file, &target).is_ok() {
             record(&id, &target, &version);
             n += 1;
         }
     }
-    Ok(format!("{} {n}", tr("Installers ready:", "Připravené instalační programy:")))
+    Ok(format!(
+        "{} {n}",
+        tr("Installers ready:", "Připravené instalační programy:")
+    ))
 }

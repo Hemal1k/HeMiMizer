@@ -33,6 +33,7 @@ pub struct UsbUi {
     pub lists: Shared<RegionLists>,
     pub no_privacy: bool,
     pub no_bitlocker: bool,
+    pub classic_setup: bool,
     /// GPT + NTFS: the small BOOT partition without a drive letter
     pub hide_boot: bool,
     /// the question "everything on … is erased" is open
@@ -44,15 +45,31 @@ pub struct UsbUi {
 impl UsbUi {
     pub fn new() -> UsbUi {
         // GPT with NTFS by default (big images fit), MBR with FAT32
-        UsbUi { gpt: true, ntfs: true, label: "WINDOWS".into(), bypass_hw: true, bypass_msa: true, user: "user".into(), no_privacy: true, hide_boot: true, ..Default::default() }
+        UsbUi {
+            gpt: true,
+            ntfs: true,
+            label: "WINDOWS".into(),
+            bypass_hw: true,
+            bypass_msa: true,
+            user: "user".into(),
+            no_privacy: true,
+            classic_setup: true,
+            hide_boot: true,
+            ..Default::default()
+        }
     }
 
     pub fn running(&self) -> bool {
-        self.state.lock().unwrap().as_ref().is_some_and(|(_, r)| r.is_none())
+        self.state
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|(_, r)| r.is_none())
     }
 
     pub fn ready(&self) -> bool {
-        self.disk.is_some_and(|d| self.disks.iter().any(|x| x.number == d))
+        self.disk
+            .is_some_and(|d| self.disks.iter().any(|x| x.number == d))
             && std::path::Path::new(self.iso.trim().trim_matches('"')).is_file()
             && (!self.local || (!self.user.trim().is_empty() && usb::valid_user(&self.user)))
             && (!self.region_on || (!self.culture.is_empty() && !self.time_zone.is_empty()))
@@ -60,7 +77,11 @@ impl UsbUi {
     }
 
     pub fn disk_label(&self) -> String {
-        self.disks.iter().find(|d| Some(d.number) == self.disk).map(|d| d.label()).unwrap_or_default()
+        self.disks
+            .iter()
+            .find(|d| Some(d.number) == self.disk)
+            .map(|d| d.label())
+            .unwrap_or_default()
     }
 
     pub fn options(&self) -> usb::Options {
@@ -72,10 +93,18 @@ impl UsbUi {
             label: self.label.clone(),
             bypass_hw: self.bypass_hw,
             bypass_msa: self.bypass_msa,
-            local_user: if self.local { self.user.trim().to_string() } else { String::new() },
-            region: self.region_on.then(|| Region { culture: self.culture.clone(), time_zone: self.time_zone.clone() }),
+            local_user: if self.local {
+                self.user.trim().to_string()
+            } else {
+                String::new()
+            },
+            region: self.region_on.then(|| Region {
+                culture: self.culture.clone(),
+                time_zone: self.time_zone.clone(),
+            }),
             no_privacy: self.no_privacy,
             no_bitlocker: self.no_bitlocker,
+            classic_setup: self.classic_setup,
             hide_boot: self.hide_boot,
         }
     }
@@ -118,10 +147,22 @@ impl HeMiMizerApp {
                         ui.label(RichText::new(now.as_str()).size(14.0).color(p.text));
                     });
                     ui.add_space(6.0);
-                    ui.label(RichText::new("Do not pull out the stick until it is done.").size(12.0).color(p.text3));
+                    ui.label(
+                        RichText::new("Do not pull out the stick until it is done.")
+                            .size(12.0)
+                            .color(p.text3),
+                    );
                     return;
                 }
-                Some(Ok(t)) => info_bar(ui, &p, Tone::Success, &format!("The stick is ready: {t}. Start the PC from it (the boot menu, often F12, F11 or F8)."), None),
+                Some(Ok(t)) => info_bar(
+                    ui,
+                    &p,
+                    Tone::Success,
+                    &format!(
+                        "The stick is ready: {t}. Start the PC from it (the boot menu, often F12, F11 or F8)."
+                    ),
+                    None,
+                ),
                 Some(Err(e)) => info_bar(ui, &p, Tone::Critical, &format!("Not made: {e}"), None),
             };
             ui.add_space(10.0);
@@ -139,16 +180,28 @@ impl HeMiMizerApp {
         section(ui, &p, "USB disk");
         card(ui, &p, |ui| {
             if u.disks.is_empty() {
-                ui.label(RichText::new("No USB disk found – put one in (all on it will be erased).").size(13.0).color(p.text2));
+                ui.label(
+                    RichText::new("No USB disk found – put one in (all on it will be erased).")
+                        .size(13.0)
+                        .color(p.text2),
+                );
             }
             for d in &u.disks {
                 let on = u.disk == Some(d.number);
-                if ui.radio(on, RichText::new(d.label()).size(13.5).color(p.text)).clicked() {
+                if ui
+                    .radio(on, RichText::new(d.label()).size(13.5).color(p.text))
+                    .clicked()
+                {
                     u.disk = Some(d.number);
                 }
             }
             ui.add_space(4.0);
-            if Btn::new("Look again").icon(glyph::SYNC).subtle().show(ui, &p).clicked() {
+            if Btn::new("Look again")
+                .icon(glyph::SYNC)
+                .subtle()
+                .show(ui, &p)
+                .clicked()
+            {
                 acts.push(Action::UsbRefresh);
             }
         });
@@ -161,7 +214,12 @@ impl HeMiMizerApp {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("No ISO yet?").size(12.0).color(p.text3));
-                if Btn::new("Download Windows").icon(glyph::DOWNLOAD).subtle().show(ui, &p).clicked() {
+                if Btn::new("Download Windows")
+                    .icon(glyph::DOWNLOAD)
+                    .subtle()
+                    .show(ui, &p)
+                    .clicked()
+                {
                     acts.push(Action::DlOpen);
                 }
             });
@@ -200,32 +258,61 @@ impl HeMiMizerApp {
             if u.ntfs {
                 ui.add_space(4.0);
                 ui.add_enabled_ui(u.gpt, |ui| {
-                    ui.checkbox(&mut u.hide_boot, "Hide the small BOOT partition (no drive letter)")
-                        .on_disabled_hover_text("Only with GPT – an MBR stick shows both partitions.");
+                    ui.checkbox(
+                        &mut u.hide_boot,
+                        "Hide the small BOOT partition (no drive letter)",
+                    )
+                    .on_disabled_hover_text("Only with GPT – an MBR stick shows both partitions.");
                 });
             }
             ui.add_space(4.0);
             row_layout(ui, 30.0, |ui| {
                 ui.label(RichText::new("Name").size(13.5).color(p.text));
                 ui.add_space(12.0);
-                ui.add(egui::TextEdit::singleline(&mut u.label).char_limit(32).desired_width(260.0).margin(vec2(8.0, 5.0)));
-                let shown = if u.ntfs { usb::ntfs_label(&u.label) } else { usb::fat_label(&u.label) };
+                ui.add(
+                    egui::TextEdit::singleline(&mut u.label)
+                        .char_limit(32)
+                        .desired_width(260.0)
+                        .margin(vec2(8.0, 5.0)),
+                );
+                let shown = if u.ntfs {
+                    usb::ntfs_label(&u.label)
+                } else {
+                    usb::fat_label(&u.label)
+                };
                 if shown != u.label {
-                    ui.label(RichText::new(format!("as {shown}")).size(12.0).color(p.text3));
+                    ui.label(
+                        RichText::new(format!("as {shown}"))
+                            .size(12.0)
+                            .color(p.text3),
+                    );
                 }
             });
         });
         ui.add_space(10.0);
         section(ui, &p, "Installation of Windows");
         card(ui, &p, |ui| {
-            ui.checkbox(&mut u.bypass_hw, "No check for 4 GB RAM, Secure Boot and TPM 2.0");
+            ui.checkbox(
+                &mut u.bypass_hw,
+                "No check for 4 GB RAM, Secure Boot and TPM 2.0",
+            );
             ui.checkbox(&mut u.bypass_msa, "No Microsoft account required");
             ui.horizontal(|ui| {
                 ui.checkbox(&mut u.local, "A local account named");
-                ui.add_enabled(u.local, egui::TextEdit::singleline(&mut u.user).char_limit(20).desired_width(160.0).margin(vec2(6.0, 4.0)));
+                ui.add_enabled(
+                    u.local,
+                    egui::TextEdit::singleline(&mut u.user)
+                        .char_limit(20)
+                        .desired_width(160.0)
+                        .margin(vec2(6.0, 4.0)),
+                );
             });
             if u.local && !usb::valid_user(&u.user) {
-                ui.label(RichText::new("This name cannot be used.").size(12.0).color(p.critical));
+                ui.label(
+                    RichText::new("This name cannot be used.")
+                        .size(12.0)
+                        .color(p.critical),
+                );
             }
             ui.checkbox(&mut u.region_on, "Region and time zone");
             if u.region_on {
@@ -234,27 +321,51 @@ impl HeMiMizerApp {
                         ui.horizontal(|ui| {
                             ui.add_space(24.0);
                             ui.add(egui::Spinner::new().size(12.0).color(p.accent_text));
-                            ui.label(RichText::new("Reading the Windows regions…").size(12.0).color(p.text3));
+                            ui.label(
+                                RichText::new("Reading the Windows regions…")
+                                    .size(12.0)
+                                    .color(p.text3),
+                            );
                         });
                     }
                     Some((cultures, zones, _)) => {
                         ui.horizontal(|ui| {
                             ui.add_space(24.0);
-                            let shown = cultures.iter().find(|(n, _)| *n == u.culture).map(|(_, e)| e.clone()).unwrap_or_else(|| u.culture.clone());
-                            egui::ComboBox::from_id_salt("usb-region").selected_text(shown).width(300.0).height(400.0).show_ui(ui, |ui| {
-                                for (n, e) in cultures {
-                                    ui.selectable_value(&mut u.culture, n.clone(), e.as_str());
-                                }
-                            });
+                            let shown = cultures
+                                .iter()
+                                .find(|(n, _)| *n == u.culture)
+                                .map(|(_, e)| e.clone())
+                                .unwrap_or_else(|| u.culture.clone());
+                            egui::ComboBox::from_id_salt("usb-region")
+                                .selected_text(shown)
+                                .width(300.0)
+                                .height(400.0)
+                                .show_ui(ui, |ui| {
+                                    for (n, e) in cultures {
+                                        ui.selectable_value(&mut u.culture, n.clone(), e.as_str());
+                                    }
+                                });
                         });
                         ui.horizontal(|ui| {
                             ui.add_space(24.0);
-                            let shown = zones.iter().find(|(id, _)| *id == u.time_zone).map(|(_, d)| d.clone()).unwrap_or_else(|| u.time_zone.clone());
-                            egui::ComboBox::from_id_salt("usb-zone").selected_text(shown).width(300.0).height(400.0).show_ui(ui, |ui| {
-                                for (id, d) in zones {
-                                    ui.selectable_value(&mut u.time_zone, id.clone(), d.as_str());
-                                }
-                            });
+                            let shown = zones
+                                .iter()
+                                .find(|(id, _)| *id == u.time_zone)
+                                .map(|(_, d)| d.clone())
+                                .unwrap_or_else(|| u.time_zone.clone());
+                            egui::ComboBox::from_id_salt("usb-zone")
+                                .selected_text(shown)
+                                .width(300.0)
+                                .height(400.0)
+                                .show_ui(ui, |ui| {
+                                    for (id, d) in zones {
+                                        ui.selectable_value(
+                                            &mut u.time_zone,
+                                            id.clone(),
+                                            d.as_str(),
+                                        );
+                                    }
+                                });
                         });
                         ui.horizontal(|ui| {
                             ui.add_space(24.0);
@@ -263,8 +374,18 @@ impl HeMiMizerApp {
                     }
                 }
             }
-            ui.checkbox(&mut u.no_privacy, "No data collection (the privacy questions are skipped)");
-            ui.checkbox(&mut u.no_bitlocker, "No automatic BitLocker encryption of the disk");
+            ui.checkbox(
+                &mut u.no_privacy,
+                "No data collection (the privacy questions are skipped)",
+            );
+            ui.checkbox(
+                &mut u.no_bitlocker,
+                "No automatic BitLocker encryption of the disk",
+            );
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut u.classic_setup, "Previous Windows Setup");
+                crate::widgets::info_icon(ui, &p, "The simpler setup of Windows 10 instead of the new one of Windows 11 24H2; the license page is skipped.");
+            });
         });
         // the question before the disk is wiped
         if u.asking {
@@ -272,12 +393,29 @@ impl HeMiMizerApp {
             egui::Modal::new(egui::Id::unique("usb-erase")).show(ui.ctx(), |ui| {
                 ui.set_width(420.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(glyph::WARNING.to_string()).font(crate::theme::icon(20.0)).color(p.caution));
+                    ui.label(
+                        RichText::new(glyph::WARNING.to_string())
+                            .font(crate::theme::icon(20.0))
+                            .color(p.caution),
+                    );
                     ui.add_space(6.0);
-                    ui.label(RichText::new("Erase the USB disk?").font(crate::theme::semibold(16.0)).color(p.text));
+                    ui.label(
+                        RichText::new("Erase the USB disk?")
+                            .font(crate::theme::semibold(16.0))
+                            .color(p.text),
+                    );
                 });
                 ui.add_space(8.0);
-                ui.add(egui::Label::new(RichText::new(format!("Everything on {label} is erased, then the Windows stick is made.")).size(13.0).color(p.text2)).wrap());
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!(
+                            "Everything on {label} is erased, then the Windows stick is made."
+                        ))
+                        .size(13.0)
+                        .color(p.text2),
+                    )
+                    .wrap(),
+                );
                 ui.add_space(14.0);
                 ui.horizontal(|ui| {
                     if Btn::new("Erase and make").accent().show(ui, &p).clicked() {

@@ -25,7 +25,7 @@ AppPublisher=Richard Hemala
 AppPublisherURL=https://github.com/Hemal1k/HeMiMizer
 AppSupportURL=https://github.com/Hemal1k/HeMiMizer/issues
 AppUpdatesURL=https://github.com/Hemal1k/HeMiMizer/releases
-DefaultDirName={autopf}\HeMi\HeMiMizer
+DefaultDirName={code:DefaultDir}
 UsePreviousAppDir=no
 DisableDirPage=yes
 DisableProgramGroupPage=yes
@@ -93,6 +93,15 @@ var
 function OpenAfter: Boolean;
 begin
   Result := ExpandConstant('{param:OPEN|0}') = '1';
+end;
+
+// For this user: next to the settings in %AppData%\HeMi\HeMiMizer (2026-12); for all users: Program Files\HeMi\HeMiMizer.
+function DefaultDir(Param: String): String;
+begin
+  if IsAdminInstallMode then
+    Result := ExpandConstant('{commonpf}\HeMi\HeMiMizer')
+  else
+    Result := ExpandConstant('{userappdata}\HeMi\HeMiMizer');
 end;
 
 function FindOldFolder: String;

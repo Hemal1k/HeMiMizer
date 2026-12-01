@@ -36,12 +36,31 @@ impl Plan {
         let text = std::fs::read_to_string(file()).ok()?;
         let v: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
         Some(Plan {
-            apps: v["apps"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).filter(|id| crate::catalog::find(id).is_some()).collect()).unwrap_or_default(),
+            apps: v["apps"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(String::from))
+                        .filter(|id| crate::catalog::find(id).is_some())
+                        .collect()
+                })
+                .unwrap_or_default(),
             offline: v["offline"].as_bool().unwrap_or(false),
             pc_name: v["pc_name"].as_str().unwrap_or("").trim().to_string(),
-            folders: v["folders"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(),
+            folders: v["folders"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default(),
             accepted: v["accepted"].as_bool().unwrap_or(false),
-            windows: v["windows"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()),
+            windows: v["windows"].as_array().map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(String::from))
+                    .collect()
+            }),
             desktop: list(&v["desktop"]),
             start_pins: list(&v["start_pins"]),
             taskbar: list(&v["taskbar"]),
@@ -53,7 +72,8 @@ impl Plan {
     pub fn save(&self) -> Result<(), String> {
         std::fs::create_dir_all(crate::config::dir()).map_err(|e| e.to_string())?;
         let v = json!({ "apps": self.apps, "offline": self.offline, "pc_name": self.pc_name.trim(), "folders": self.folders, "accepted": self.accepted, "windows": self.windows, "desktop": self.desktop, "start_pins": self.start_pins, "taskbar": self.taskbar, "startup": self.startup });
-        std::fs::write(file(), serde_json::to_string_pretty(&v).unwrap_or_default()).map_err(|e| e.to_string())?;
+        std::fs::write(file(), serde_json::to_string_pretty(&v).unwrap_or_default())
+            .map_err(|e| e.to_string())?;
         let name = crate::config::dir().join("pc-name.txt");
         if self.pc_name.trim().is_empty() {
             let _ = std::fs::remove_file(name);
@@ -83,7 +103,10 @@ impl Plan {
     }
 
     pub fn set_windows(&mut self, id: &str, on: bool) {
-        let mut v = self.windows.clone().unwrap_or_else(crate::options::defaults);
+        let mut v = self
+            .windows
+            .clone()
+            .unwrap_or_else(crate::options::defaults);
         v.retain(|w| w != id);
         if on {
             v.push(id.to_string());
@@ -93,12 +116,18 @@ impl Plan {
 
     /// The programs chosen whose licence terms have to be accepted.
     pub fn licensed(&self) -> Vec<&'static crate::catalog::Item> {
-        self.apps.iter().filter_map(|id| crate::catalog::find(id)).filter(|i| !i.license.is_empty()).collect()
+        self.apps
+            .iter()
+            .filter_map(|id| crate::catalog::find(id))
+            .filter(|i| !i.license.is_empty())
+            .collect()
     }
 
     /// The browser chosen (one), if any.
     pub fn browser(&self) -> Option<&'static str> {
-        crate::catalog::of(crate::catalog::Group::Browser).map(|i| i.id).find(|id| self.has(id))
+        crate::catalog::of(crate::catalog::Group::Browser)
+            .map(|i| i.id)
+            .find(|id| self.has(id))
     }
 }
 
@@ -107,14 +136,18 @@ pub fn store_folder(path: &std::path::Path) -> String {
     let p = path.display().to_string();
     let profile = crate::sys::profile().display().to_string();
     match p.get(..profile.len()) {
-        Some(head) if head.eq_ignore_ascii_case(&profile) => format!("{{PROFILE}}{}", &p[profile.len()..]),
+        Some(head) if head.eq_ignore_ascii_case(&profile) => {
+            format!("{{PROFILE}}{}", &p[profile.len()..])
+        }
         _ => p,
     }
 }
 
 /// The folder on this PC.
 pub fn resolve_folder(stored: &str) -> std::path::PathBuf {
-    std::path::PathBuf::from(stored.replace("{PROFILE}", &crate::sys::profile().display().to_string()))
+    std::path::PathBuf::from(
+        stored.replace("{PROFILE}", &crate::sys::profile().display().to_string()),
+    )
 }
 
 /// A folder of plan.json that may be written to when the backup goes back (robocopy as administrator): in the profile,
@@ -125,21 +158,45 @@ pub fn safe_folder(stored: &str) -> Option<std::path::PathBuf> {
     use std::path::Component;
     let path = resolve_folder(stored);
     let mut parts = path.components();
-    let (Some(Component::Prefix(_)), Some(Component::RootDir)) = (parts.next(), parts.next()) else { return None };
+    let (Some(Component::Prefix(_)), Some(Component::RootDir)) = (parts.next(), parts.next())
+    else {
+        return None;
+    };
     let rest: Vec<Component> = parts.collect();
     if rest.is_empty() || !rest.iter().all(|c| matches!(c, Component::Normal(_))) {
         return None;
     }
-    let norm = |p: &std::path::Path| p.display().to_string().trim_end_matches('\\').to_lowercase();
+    let norm = |p: &std::path::Path| {
+        p.display()
+            .to_string()
+            .trim_end_matches('\\')
+            .to_lowercase()
+    };
     let me = norm(&path);
-    let inside = |base: &str| !base.is_empty() && (me == base || me.starts_with(&format!("{base}\\")));
+    let inside =
+        |base: &str| !base.is_empty() && (me == base || me.starts_with(&format!("{base}\\")));
     let profile = norm(&crate::sys::profile());
     let in_profile = inside(&profile) && me != profile;
     if !in_profile {
-        let system = crate::sys::program("x").parent().and_then(|p| p.parent()).map(norm).unwrap_or_default();
+        let system = crate::sys::program("x")
+            .parent()
+            .and_then(|p| p.parent())
+            .map(norm)
+            .unwrap_or_default();
         let drive = system.get(..2).unwrap_or("c:").to_string();
-        let env = |n: &str| std::env::var_os(n).map(|v| norm(std::path::Path::new(&v))).unwrap_or_default();
-        let blocked = [system, env("ProgramFiles"), env("ProgramFiles(x86)"), env("ProgramW6432"), env("ProgramData"), format!("{drive}\\users")];
+        let env = |n: &str| {
+            std::env::var_os(n)
+                .map(|v| norm(std::path::Path::new(&v)))
+                .unwrap_or_default()
+        };
+        let blocked = [
+            system,
+            env("ProgramFiles"),
+            env("ProgramFiles(x86)"),
+            env("ProgramW6432"),
+            env("ProgramData"),
+            format!("{drive}\\users"),
+        ];
         if blocked.iter().any(|b| inside(b)) {
             return None;
         }
@@ -163,11 +220,21 @@ pub fn show_folder(stored: &str) -> String {
 /// A valid name for a PC: 1–15 letters, digits and hyphens, not only digits.
 pub fn valid_pc_name(name: &str) -> bool {
     let n = name.trim();
-    n.is_empty() || (n.len() <= 15 && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && !n.chars().all(|c| c.is_ascii_digit()) && !n.starts_with('-'))
+    n.is_empty()
+        || (n.len() <= 15
+            && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            && !n.chars().all(|c| c.is_ascii_digit())
+            && !n.starts_with('-'))
 }
 
 fn list(v: &Value) -> Vec<String> {
-    v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// One of the lists of the plan: is `id` in it, put it in or out.

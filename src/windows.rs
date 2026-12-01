@@ -28,26 +28,52 @@ const FEATURES_OFF: &[&str] = &[
 ];
 
 pub fn features(c: &Ctx) -> Res {
-    let list = sys::run("dism.exe", &["/online", "/get-features", "/format:table", "/English"])?;
+    let list = sys::run(
+        "dism.exe",
+        &["/online", "/get-features", "/format:table", "/English"],
+    )?;
     let state = |name: &str| -> Option<bool> {
         list.lines().find_map(|l| {
             let mut p = l.split('|');
             let n = p.next()?.trim();
-            (n.eq_ignore_ascii_case(name)).then(|| p.next().map(|s| s.trim().starts_with("Enabled")).unwrap_or(false))
+            (n.eq_ignore_ascii_case(name)).then(|| {
+                p.next()
+                    .map(|s| s.trim().starts_with("Enabled"))
+                    .unwrap_or(false)
+            })
         })
     };
     let mut changed = 0;
     for f in FEATURES_ON {
         if state(f) == Some(false) {
             c.log(format!("{} {f}", tr("Turning on", "Zapínám")));
-            sys::run("dism.exe", &["/online", "/enable-feature", &format!("/featurename:{f}"), "/all", "/norestart", "/quiet"])?;
+            sys::run(
+                "dism.exe",
+                &[
+                    "/online",
+                    "/enable-feature",
+                    &format!("/featurename:{f}"),
+                    "/all",
+                    "/norestart",
+                    "/quiet",
+                ],
+            )?;
             changed += 1;
         }
     }
     for f in FEATURES_OFF {
         if state(f) == Some(true) {
             c.log(format!("{} {f}", tr("Turning off", "Vypínám")));
-            sys::run("dism.exe", &["/online", "/disable-feature", &format!("/featurename:{f}"), "/norestart", "/quiet"])?;
+            sys::run(
+                "dism.exe",
+                &[
+                    "/online",
+                    "/disable-feature",
+                    &format!("/featurename:{f}"),
+                    "/norestart",
+                    "/quiet",
+                ],
+            )?;
             changed += 1;
         }
     }
@@ -60,28 +86,72 @@ pub fn features(c: &Ctx) -> Res {
 // ---------------------------------------------------------------- wallpaper, Spotlight, lock screen
 
 pub fn wallpaper(_c: &Ctx) -> Res {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_SETDESKWALLPAPER, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SystemParametersInfoW};
-    let Some((name, data)) = config::wallpaper() else { return Ok(config::not_backed_up()) };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SPI_SETDESKWALLPAPER, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SystemParametersInfoW,
+    };
+    let Some((name, data)) = config::wallpaper() else {
+        return Ok(config::not_backed_up());
+    };
     let file = sys::pictures().join(name);
     std::fs::create_dir_all(sys::pictures()).map_err(|e| e.to_string())?;
     std::fs::write(&file, data).map_err(|e| format!("{}: {e}", file.display()))?;
     let path = file.display().to_string();
 
     // Spotlight off on the desktop and on the lock screen, no tips on the lock screen
-    sys::set_dword(Root::Hkcu, r"Software\Microsoft\Windows\CurrentVersion\DesktopSpotlight\Settings", "EnabledState", 0)?;
-    sys::dwords(Root::Hkcu, r"Software\Policies\Microsoft\Windows\CloudContent", &[("DisableSpotlightCollectionOnDesktop", 1), ("DisableWindowsSpotlightOnSettings", 1)])?;
-    sys::dwords(Root::Hkcu, CDM, &[("RotatingLockScreenEnabled", 0), ("RotatingLockScreenOverlayEnabled", 0), ("SubscribedContent-338387Enabled", 0)])?;
-    sys::dwords(Root::Hkcu, r"Software\Microsoft\Windows\CurrentVersion\Lock Screen", &[("LockScreenWidgetsEnabled", 0)])?;
+    sys::set_dword(
+        Root::Hkcu,
+        r"Software\Microsoft\Windows\CurrentVersion\DesktopSpotlight\Settings",
+        "EnabledState",
+        0,
+    )?;
+    sys::dwords(
+        Root::Hkcu,
+        r"Software\Policies\Microsoft\Windows\CloudContent",
+        &[
+            ("DisableSpotlightCollectionOnDesktop", 1),
+            ("DisableWindowsSpotlightOnSettings", 1),
+        ],
+    )?;
+    sys::dwords(
+        Root::Hkcu,
+        CDM,
+        &[
+            ("RotatingLockScreenEnabled", 0),
+            ("RotatingLockScreenOverlayEnabled", 0),
+            ("SubscribedContent-338387Enabled", 0),
+        ],
+    )?;
+    sys::dwords(
+        Root::Hkcu,
+        r"Software\Microsoft\Windows\CurrentVersion\Lock Screen",
+        &[("LockScreenWidgetsEnabled", 0)],
+    )?;
 
     // the desktop: Fill
     sys::set_sz(Root::Hkcu, r"Control Panel\Desktop", "WallpaperStyle", "10")?;
     sys::set_sz(Root::Hkcu, r"Control Panel\Desktop", "TileWallpaper", "0")?;
-    sys::set_dword(Root::Hkcu, r"Software\Microsoft\Windows\CurrentVersion\Explorer\Wallpapers", "BackgroundType", 0)?;
+    sys::set_dword(
+        Root::Hkcu,
+        r"Software\Microsoft\Windows\CurrentVersion\Explorer\Wallpapers",
+        "BackgroundType",
+        0,
+    )?;
     let w = sys::wide(&path);
     // SAFETY: SPI_SETDESKWALLPAPER reads the path from `w`, which ends with a NUL
-    let ok = unsafe { SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, w.as_ptr() as _, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE) };
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_SETDESKWALLPAPER,
+            0,
+            w.as_ptr() as _,
+            SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
+        )
+    };
     if ok == 0 {
-        return Err(tr("Windows did not accept the wallpaper.", "Windows tapetu nepřijal.").into());
+        return Err(tr(
+            "Windows did not accept the wallpaper.",
+            "Windows tapetu nepřijal.",
+        )
+        .into());
     }
     // the lock screen (the Personalization CSP of Windows Pro)
     let csp = r"SOFTWARE\Microsoft\Windows\CurrentVersion\PersonalizationCSP";
@@ -110,13 +180,23 @@ pub fn explorer(_c: &Ctx) -> Res {
 /// the step "No drivers from Windows Update" runs before and the search asks for software only).
 pub fn windows_update(c: &Ctx) -> Res {
     // updates for other Microsoft products: on
-    sys::set_dword(Root::Hklm, r"SOFTWARE\Microsoft\WindowsUpdate\UX\Settings", "AllowMUUpdateService", 1)?;
+    sys::set_dword(
+        Root::Hklm,
+        r"SOFTWARE\Microsoft\WindowsUpdate\UX\Settings",
+        "AllowMUUpdateService",
+        1,
+    )?;
     sys::ps(
         "$sm=New-Object -ComObject Microsoft.Update.ServiceManager; $sm.ClientApplicationID='HeMiMizer'; \
          $null=$sm.AddService2('7971f918-a847-4430-9279-4a52d1efe18d',7,'')",
     )?;
     // Delivery Optimization (downloads from other PCs): off
-    sys::set_dword(Root::Hku, r"S-1-5-20\Software\Microsoft\Windows\CurrentVersion\DeliveryOptimization\Settings", "DownloadMode", 0)?;
+    sys::set_dword(
+        Root::Hku,
+        r"S-1-5-20\Software\Microsoft\Windows\CurrentVersion\DeliveryOptimization\Settings",
+        "DownloadMode",
+        0,
+    )?;
 
     c.log(tr("Looking for updates", "Hledám aktualizace"));
     let out = sys::ps(
@@ -132,7 +212,12 @@ $i = $s.CreateUpdateInstaller(); $i.Updates = $list; $r = $i.Install()
 foreach ($u in $list) { "TITLE=$($u.Title)" }
 "#,
     )?;
-    let get = |k: &str| out.lines().find_map(|l| l.trim().strip_prefix(k)).unwrap_or("").to_string();
+    let get = |k: &str| {
+        out.lines()
+            .find_map(|l| l.trim().strip_prefix(k))
+            .unwrap_or("")
+            .to_string()
+    };
     let count = get("COUNT=");
     if count == "0" {
         return Ok(tr("No updates", "Žádné aktualizace").into());
@@ -142,11 +227,21 @@ foreach ($u in $list) { "TITLE=$($u.Title)" }
     }
     // ResultCode: 2 = succeeded, 3 = succeeded with errors, 4 = failed
     match get("RESULT=").as_str() {
-        "4" | "5" => Err(format!("{} ({count})", tr("The updates failed to install", "Aktualizace se nepodařilo nainstalovat"))),
+        "4" | "5" => Err(format!(
+            "{} ({count})",
+            tr(
+                "The updates failed to install",
+                "Aktualizace se nepodařilo nainstalovat"
+            )
+        )),
         code => Ok(format!(
             "{} {count}{}",
             tr("Installed:", "Nainstalováno:"),
-            if code == "3" { tr(" (some with errors)", " (některé s chybou)") } else { "" }
+            if code == "3" {
+                tr(" (some with errors)", " (některé s chybou)")
+            } else {
+                ""
+            }
         )),
     }
 }
@@ -160,7 +255,11 @@ pub fn appearance(_c: &Ctx) -> Res {
         sys::reg_import_under(&config::text("appearance.reg", true), &keys)?;
     }
     sys::settings_changed();
-    Ok(if config::has("appearance.reg") { tr("Colors from the backup", "Barvy ze zálohy").into() } else { config::not_backed_up() })
+    Ok(if config::has("appearance.reg") {
+        tr("Colors from the backup", "Barvy ze zálohy").into()
+    } else {
+        config::not_backed_up()
+    })
 }
 
 // ---------------------------------------------------------------- Defender
@@ -174,7 +273,10 @@ pub fn weakens_defender(name: &str, value: &str) -> bool {
         // a performance switch, not a protection
         "DisableCpuThrottleOnIdleScans" => false,
         n if n.starts_with("Disable") => truthy,
-        "MAPSReporting" | "PUAProtection" | "EnableNetworkProtection" | "EnableControlledFolderAccess" => value == "0",
+        "MAPSReporting"
+        | "PUAProtection"
+        | "EnableNetworkProtection"
+        | "EnableControlledFolderAccess" => value == "0",
         // 2 = never send samples
         "SubmitSamplesConsent" => value == "2",
         "MemoryIntegrity" => value == "0",
@@ -188,7 +290,8 @@ pub fn weakens_defender(name: &str, value: &str) -> bool {
 /// downloading (a downloaded file is still scanned when it is opened).
 pub fn defender(c: &Ctx) -> Res {
     let all = config::defender();
-    let (weak, settings): (Vec<_>, Vec<_>) = all.into_iter().partition(|(k, v)| weakens_defender(k, v));
+    let (weak, settings): (Vec<_>, Vec<_>) =
+        all.into_iter().partition(|(k, v)| weakens_defender(k, v));
     if !weak.is_empty() {
         c.log(format!(
             "{} {}",
@@ -231,7 +334,11 @@ pub fn defender(c: &Ctx) -> Res {
                 continue;
             }
             // the exclusions of the old PC: named in the log of the step, so that the user sees them
-            c.log(format!("{} {name}: {}", tr("From the backup:", "Ze zálohy:"), value.replace(';', ", ")));
+            c.log(format!(
+                "{} {name}: {}",
+                tr("From the backup:", "Ze zálohy:"),
+                value.replace(';', ", ")
+            ));
             value.split(';').map(&quote).collect::<Vec<_>>().join(",")
         } else if value.eq_ignore_ascii_case("true") || value.eq_ignore_ascii_case("false") {
             format!("${}", value.to_lowercase())
@@ -243,9 +350,15 @@ pub fn defender(c: &Ctx) -> Res {
         if !name.starts_with("Exclusion") && same(name, value) {
             continue;
         }
-        let cmd = if name.starts_with("Exclusion") { "Add-MpPreference" } else { "Set-MpPreference" };
+        let cmd = if name.starts_with("Exclusion") {
+            "Add-MpPreference"
+        } else {
+            "Set-MpPreference"
+        };
         // each on its own: with Tamper Protection on, Windows refuses some of them – the rest still applies
-        script.push(format!("try {{ {cmd} -{name} {arg}; 'OK {name}' }} catch {{ 'FAIL {name}' }}"));
+        script.push(format!(
+            "try {{ {cmd} -{name} {arg}; 'OK {name}' }} catch {{ 'FAIL {name}' }}"
+        ));
     }
     if !script.is_empty() {
         let out = sys::ps(&script.join("\r\n")).unwrap_or_default();
@@ -258,22 +371,38 @@ pub fn defender(c: &Ctx) -> Res {
         }
     }
     if !failed.is_empty() {
-        sys::log(&format!("Defender settings not applied: {}", failed.join(", ")));
+        sys::log(&format!(
+            "Defender settings not applied: {}",
+            failed.join(", ")
+        ));
     }
     let mut paths: Vec<String> = config::steam_libraries();
-    let steam = sys::get_sz(Root::Hkcu, r"Software\Valve\Steam", "SteamPath").map(|p| p.replace('/', "\\"));
+    let steam =
+        sys::get_sz(Root::Hkcu, r"Software\Valve\Steam", "SteamPath").map(|p| p.replace('/', "\\"));
     paths.extend(steam);
     paths.sort();
     paths.dedup();
-    let list = paths.iter().map(|p| format!("'{}'", p.replace('\'', "''"))).collect::<Vec<_>>().join(",");
+    let list = paths
+        .iter()
+        .map(|p| format!("'{}'", p.replace('\'', "''")))
+        .collect::<Vec<_>>()
+        .join(",");
     // qBittorrent only when it was chosen in the wizard (audit 2026-11-24: the exclusion was added on every PC)
-    let qbit = crate::install::chosen("qbittorrent").then(|| format!(r"{}\qBittorrent\qbittorrent.exe", sys::env("ProgramFiles", r"C:\Program Files")));
+    let qbit = crate::install::chosen("qbittorrent").then(|| {
+        format!(
+            r"{}\qBittorrent\qbittorrent.exe",
+            sys::env("ProgramFiles", r"C:\Program Files")
+        )
+    });
     let mut cmds = Vec::new();
     if !paths.is_empty() {
         cmds.push(format!("Add-MpPreference -ExclusionPath @({list})"));
     }
     if let Some(q) = &qbit {
-        cmds.push(format!("Add-MpPreference -ExclusionProcess '{}'", q.replace('\'', "''")));
+        cmds.push(format!(
+            "Add-MpPreference -ExclusionProcess '{}'",
+            q.replace('\'', "''")
+        ));
     }
     sys::ps(&format!(
         "if (-not (Get-Command Add-MpPreference -ErrorAction SilentlyContinue)) {{ 'NODEFENDER'; return }}; {}",
@@ -281,7 +410,9 @@ pub fn defender(c: &Ctx) -> Res {
     ))
     .and_then(|o| if o.contains("NODEFENDER") { Err(tr("Defender is not in this Windows.", "Defender v tomto Windows není.").into()) } else { Ok(()) })?;
     // memory integrity is only switched on from a backup, never off
-    let mi = settings.iter().any(|(k, v)| k == "MemoryIntegrity" && v == "1");
+    let mi = settings
+        .iter()
+        .any(|(k, v)| k == "MemoryIntegrity" && v == "1");
     let mut excluded = paths.clone();
     if qbit.is_some() {
         excluded.push("qBittorrent".into());
@@ -289,11 +420,34 @@ pub fn defender(c: &Ctx) -> Res {
     Ok(format!(
         "{} {set}{}{}{}; {}: {}",
         tr("Settings:", "Nastavení:"),
-        if failed.is_empty() { String::new() } else { format!(" ({} {})", tr("refused:", "odmítnuto:"), failed.len()) },
-        if mi { tr(", memory integrity on", ", integrita paměti zapnutá") } else { "" },
-        if weak.is_empty() { String::new() } else { format!(" ({} {})", tr("not taken over, would weaken protection:", "nepřevzato, oslabilo by ochranu:"), weak.len()) },
+        if failed.is_empty() {
+            String::new()
+        } else {
+            format!(" ({} {})", tr("refused:", "odmítnuto:"), failed.len())
+        },
+        if mi {
+            tr(", memory integrity on", ", integrita paměti zapnutá")
+        } else {
+            ""
+        },
+        if weak.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " ({} {})",
+                tr(
+                    "not taken over, would weaken protection:",
+                    "nepřevzato, oslabilo by ochranu:"
+                ),
+                weak.len()
+            )
+        },
         tr("exclusions", "výjimky"),
-        if excluded.is_empty() { "–".to_string() } else { excluded.join(", ") }
+        if excluded.is_empty() {
+            "–".to_string()
+        } else {
+            excluded.join(", ")
+        }
     ))
 }
 
@@ -306,8 +460,13 @@ pub fn defender(c: &Ctx) -> Res {
 /// them by the list, not just the ones of the current path (audit 2026-11-24: the first ones stayed for good).
 /// false when Defender refused the change (no Defender at all counts as done).
 pub fn self_exclusion(on: bool) -> bool {
-    let exe = std::env::current_exe().map(|e| e.display().to_string()).unwrap_or_default();
-    let mut paths = vec![sys::work_dir().display().to_string(), std::env::temp_dir().join("HeMiMizer").display().to_string()];
+    let exe = std::env::current_exe()
+        .map(|e| e.display().to_string())
+        .unwrap_or_default();
+    let mut paths = vec![
+        sys::work_dir().display().to_string(),
+        std::env::temp_dir().join("HeMiMizer").display().to_string(),
+    ];
     if !exe.is_empty() {
         paths.push(exe.clone());
     }
@@ -315,33 +474,56 @@ pub fn self_exclusion(on: bool) -> bool {
     let mut processes = vec![exe];
     // in the protected folder: a list a program of the user could write would add its own exclusions here
     let record = sys::state_dir().join("defender-exclusions.txt");
-    let old_record = std::path::PathBuf::from(sys::env("LOCALAPPDATA", "")).join(r"HeMiMizer\defender-exclusions.txt");
+    let old_record = std::path::PathBuf::from(sys::env("LOCALAPPDATA", ""))
+        .join(r"HeMiMizer\defender-exclusions.txt");
     // the earlier ones (also of a run before a restart): "path<TAB>…" and "process<TAB>…" lines; the list of the
     // version before (in %LOCALAPPDATA%) only to take its exclusions away again
     let mut earlier = std::fs::read_to_string(&record).unwrap_or_default();
     if !on {
         earlier.push_str(&std::fs::read_to_string(&old_record).unwrap_or_default());
-        paths.push(std::path::PathBuf::from(sys::env("LOCALAPPDATA", "")).join(r"HeMiMizer\app").display().to_string());
+        paths.push(
+            std::path::PathBuf::from(sys::env("LOCALAPPDATA", ""))
+                .join(r"HeMiMizer\app")
+                .display()
+                .to_string(),
+        );
     }
     for line in earlier.lines() {
         match line.split_once('\t') {
-            Some(("path", p)) if !paths.iter().any(|q| q.eq_ignore_ascii_case(p)) => paths.push(p.to_string()),
-            Some(("process", p)) if !processes.iter().any(|q| q.eq_ignore_ascii_case(p)) => processes.push(p.to_string()),
+            Some(("path", p)) if !paths.iter().any(|q| q.eq_ignore_ascii_case(p)) => {
+                paths.push(p.to_string())
+            }
+            Some(("process", p)) if !processes.iter().any(|q| q.eq_ignore_ascii_case(p)) => {
+                processes.push(p.to_string())
+            }
             _ => {}
         }
     }
     // HeMiMizer up to 1.5.0 excluded the whole folder of the exe: taken away too (removing a missing one does nothing)
-    if !on && let Some(d) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.display().to_string())) {
+    if !on
+        && let Some(d) = std::env::current_exe()
+            .ok()
+            .and_then(|e| e.parent().map(|p| p.display().to_string()))
+    {
         paths.push(d);
     }
     paths.retain(|p| !p.is_empty());
     processes.retain(|p| !p.is_empty());
     if on {
         let _ = std::fs::create_dir_all(record.parent().unwrap_or(std::path::Path::new(".")));
-        let text: String = paths.iter().map(|p| format!("path\t{p}\n")).chain(processes.iter().map(|p| format!("process\t{p}\n"))).collect();
+        let text: String = paths
+            .iter()
+            .map(|p| format!("path\t{p}\n"))
+            .chain(processes.iter().map(|p| format!("process\t{p}\n")))
+            .collect();
         let _ = std::fs::write(&record, text);
     }
-    let quote = |v: &[String]| v.iter().map(|p| format!("'{}'", p.replace('\'', "''"))).collect::<Vec<_>>().join(",");
+    let quote = |v: &[String]| {
+        v.iter()
+            .map(|p| format!("'{}'", p.replace('\'', "''")))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
     let verb = if on { "Add" } else { "Remove" };
     let r = sys::ps(&format!(
         "if (Get-Command {verb}-MpPreference -ErrorAction SilentlyContinue) {{ \
@@ -365,33 +547,66 @@ pub fn self_exclusion(on: bool) -> bool {
 /// Asks Microsoft Store to look for updates of its apps and download them – in the background, HeMiMizer does not
 /// wait for it. Through the MDM bridge (as "Get updates" in the Store); winget is the fallback.
 pub fn store_updates(c: &Ctx) -> Res {
-    let has_store = sys::ps("@(Get-AppxPackage -Name Microsoft.WindowsStore).Count").is_ok_and(|n| n.trim() != "0");
+    let has_store = sys::ps("@(Get-AppxPackage -Name Microsoft.WindowsStore).Count")
+        .is_ok_and(|n| n.trim() != "0");
     if !has_store {
-        return Ok(tr("Microsoft Store is not in this Windows", "Microsoft Store v tomto Windows není").into());
+        return Ok(tr(
+            "Microsoft Store is not in this Windows",
+            "Microsoft Store v tomto Windows není",
+        )
+        .into());
     }
-    c.log(tr("Asking Microsoft Store for updates", "Žádám Microsoft Store o aktualizace"));
+    c.log(tr(
+        "Asking Microsoft Store for updates",
+        "Žádám Microsoft Store o aktualizace",
+    ));
     let out = sys::ps(
         "try { Get-CimInstance -Namespace 'Root\\cimv2\\mdm\\dmmap' -ClassName 'MDM_EnterpriseModernAppManagement_AppManagement01' -ErrorAction Stop | \
          Invoke-CimMethod -MethodName UpdateScanMethod -ErrorAction Stop | Out-Null; 'STARTED' } catch { \"CIM: $_\" }",
     )
     .unwrap_or_default();
     if out.contains("STARTED") {
-        return Ok(tr("Microsoft Store updates run in the background", "Aktualizace z Microsoft Storu běží na pozadí").into());
+        return Ok(tr(
+            "Microsoft Store updates run in the background",
+            "Aktualizace z Microsoft Storu běží na pozadí",
+        )
+        .into());
     }
     // winget (App Installer) – started and left running
-    let winget = std::path::PathBuf::from(sys::env("LOCALAPPDATA", "")).join(r"Microsoft\WindowsApps\winget.exe");
+    let winget = std::path::PathBuf::from(sys::env("LOCALAPPDATA", ""))
+        .join(r"Microsoft\WindowsApps\winget.exe");
     if winget.exists() {
         use std::os::windows::process::CommandExt;
         let r = std::process::Command::new(&winget)
-            .args(["upgrade", "--all", "--source", "msstore", "--silent", "--accept-source-agreements", "--accept-package-agreements", "--disable-interactivity"])
+            .args([
+                "upgrade",
+                "--all",
+                "--source",
+                "msstore",
+                "--silent",
+                "--accept-source-agreements",
+                "--accept-package-agreements",
+                "--disable-interactivity",
+            ])
             .creation_flags(0x0800_0000)
             .spawn();
         sys::log(&format!("winget upgrade (msstore) started: {}", r.is_ok()));
         if r.is_ok() {
-            return Ok(tr("Microsoft Store updates run in the background (winget)", "Aktualizace z Microsoft Storu běží na pozadí (winget)").into());
+            return Ok(tr(
+                "Microsoft Store updates run in the background (winget)",
+                "Aktualizace z Microsoft Storu běží na pozadí (winget)",
+            )
+            .into());
         }
     }
-    Err(format!("{}: {}", tr("Microsoft Store did not start the updates", "Microsoft Store nespustil aktualizace"), out.trim()))
+    Err(format!(
+        "{}: {}",
+        tr(
+            "Microsoft Store did not start the updates",
+            "Microsoft Store nespustil aktualizace"
+        ),
+        out.trim()
+    ))
 }
 
 // ---------------------------------------------------------------- pinned in Start and on the taskbar
@@ -408,22 +623,37 @@ pub fn pins(c: &Ctx) -> Res {
     std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
     let file = sys::work_dir().join("pins.tar");
     std::fs::write(&file, tar).map_err(|e| e.to_string())?;
-    sys::run("tar.exe", &["-xf", &file.display().to_string(), "-C", &tmp.display().to_string()])?;
+    sys::run(
+        "tar.exe",
+        &[
+            "-xf",
+            &file.display().to_string(),
+            "-C",
+            &tmp.display().to_string(),
+        ],
+    )?;
     sys::remove_file(&file);
 
     c.log(tr("Start", "Start"));
-    let _ = sys::exec("taskkill.exe", &["/f", "/im", "StartMenuExperienceHost.exe"]);
+    let _ = sys::exec(
+        "taskkill.exe",
+        &["/f", "/im", "StartMenuExperienceHost.exe"],
+    );
     std::thread::sleep(std::time::Duration::from_secs(1));
     let start = config::start_bin_dir();
     std::fs::create_dir_all(&start).map_err(|e| e.to_string())?;
-    std::fs::copy(tmp.join("start2.bin"), start.join("start2.bin")).map_err(|e| format!("start2.bin: {e}"))?;
+    std::fs::copy(tmp.join("start2.bin"), start.join("start2.bin"))
+        .map_err(|e| format!("start2.bin: {e}"))?;
 
     c.log(tr("Taskbar", "Hlavní panel"));
     let bar = config::taskbar_dir();
     std::fs::create_dir_all(&bar).map_err(|e| e.to_string())?;
     if let Ok(rd) = std::fs::read_dir(&bar) {
         for e in rd.flatten() {
-            if e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
+            if e.path()
+                .extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("lnk"))
+            {
                 sys::remove_file(e.path());
             }
         }
@@ -437,7 +667,10 @@ pub fn pins(c: &Ctx) -> Res {
         }
     }
     crate::programs::fix_shortcuts(&bar)?;
-    sys::delete_tree(Root::Hkcu, r"Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband");
+    sys::delete_tree(
+        Root::Hkcu,
+        r"Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband",
+    );
     if let Ok(t) = std::fs::read_to_string(tmp.join("taskband.reg")) {
         sys::reg_import_under(&t, &[config::TASKBAND])?;
     }
@@ -445,7 +678,10 @@ pub fn pins(c: &Ctx) -> Res {
     // Windows restarts File Explorer by itself (AutoRestartShell), as the user – never start it from here (elevated)
     let _ = sys::exec("taskkill.exe", &["/f", "/im", "explorer.exe"]);
     std::thread::sleep(std::time::Duration::from_secs(4));
-    Ok(format!("Start + {n} {}", tr("on the taskbar", "na hlavním panelu")))
+    Ok(format!(
+        "Start + {n} {}",
+        tr("on the taskbar", "na hlavním panelu")
+    ))
 }
 
 // ---------------------------------------------------------------- startup apps
@@ -453,7 +689,12 @@ pub fn pins(c: &Ctx) -> Res {
 /// Kept starting with Windows; everything else in Run is switched off as in Task Manager → Startup apps
 /// (StartupApproved, so it can be switched on there again).
 /// (The updater of Brave is no browser window – without it Brave would not update.)
-const STARTUP_KEEP: &[&str] = &["HeMiDock", "HeMiLauncher", "SecurityHealth", "BraveSoftware Update"];
+const STARTUP_KEEP: &[&str] = &[
+    "HeMiDock",
+    "HeMiLauncher",
+    "SecurityHealth",
+    "BraveSoftware Update",
+];
 /// The programs of the wizard that add themselves to the start of Windows: (catalog id, the name of their Run value).
 /// They are switched off ahead, before the programs add themselves (Steam does at its first start).
 pub const STARTS_ITSELF: &[(&str, &str)] = &[
@@ -475,23 +716,43 @@ pub const STARTS_ITSELF: &[(&str, &str)] = &[
 /// the wizard, whose start is chosen in the table of the last page (the step "shortcuts"), and what must run.
 pub fn startup_apps(_c: &Ctx) -> Res {
     let plan = crate::plan::Plan::load().unwrap_or_default();
-    let chosen: Vec<&str> = STARTS_ITSELF.iter().filter(|(id, _)| plan.has(id)).map(|(_, run)| *run).collect();
+    let chosen: Vec<&str> = STARTS_ITSELF
+        .iter()
+        .filter(|(id, _)| plan.has(id))
+        .map(|(_, run)| *run)
+        .collect();
     let ahead: Vec<&str> = vec!["OneDrive"];
     // 03 = disabled, then the time of the change (zero is fine)
     let off = [3u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     let approved = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved";
     let mut done = Vec::new();
     for (root, run, appr) in [
-        (Root::Hkcu, r"Software\Microsoft\Windows\CurrentVersion\Run", format!(r"{approved}\Run")),
-        (Root::Hklm, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", format!(r"{approved}\Run")),
-        (Root::Hklm, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run", format!(r"{approved}\Run32")),
+        (
+            Root::Hkcu,
+            r"Software\Microsoft\Windows\CurrentVersion\Run",
+            format!(r"{approved}\Run"),
+        ),
+        (
+            Root::Hklm,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+            format!(r"{approved}\Run"),
+        ),
+        (
+            Root::Hklm,
+            r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run",
+            format!(r"{approved}\Run32"),
+        ),
     ] {
         let mut names = sys::value_names(root, run);
         if matches!(root, Root::Hkcu) {
             names.extend(ahead.iter().map(|s| s.to_string()));
         }
         for n in names {
-            if STARTUP_KEEP.iter().chain(&chosen).any(|k| n.eq_ignore_ascii_case(k)) {
+            if STARTUP_KEEP
+                .iter()
+                .chain(&chosen)
+                .any(|k| n.eq_ignore_ascii_case(k))
+            {
                 continue;
             }
             // HKLM Run entries are approved under HKLM, HKCU ones under HKCU
@@ -507,7 +768,10 @@ pub fn startup_apps(_c: &Ctx) -> Res {
 // ---------------------------------------------------------------- clean-up
 
 fn free_c() -> u64 {
-    sys::ps("(Get-PSDrive C).Free").ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0)
+    sys::ps("(Get-PSDrive C).Free")
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0)
 }
 
 /// Temporary files, the update and delivery caches, leftovers of the AMD installer, then the component store.
@@ -521,14 +785,28 @@ foreach ($p in $paths) { Remove-Item $p -Recurse -Force -ErrorAction SilentlyCon
 Delete-DeliveryOptimizationCache -Force -ErrorAction SilentlyContinue
 "#,
     )?;
-    c.log(tr("Cleaning up the component store (takes a few minutes)", "Čistím úložiště součástí (trvá pár minut)"));
-    sys::run("dism.exe", &["/online", "/cleanup-image", "/startcomponentcleanup", "/quiet"])?;
+    c.log(tr(
+        "Cleaning up the component store (takes a few minutes)",
+        "Čistím úložiště součástí (trvá pár minut)",
+    ));
+    sys::run(
+        "dism.exe",
+        &[
+            "/online",
+            "/cleanup-image",
+            "/startcomponentcleanup",
+            "/quiet",
+        ],
+    )?;
 
     // Disk Clean-up with the system files: each handler under VolumeCaches gets the flag of the set 99, which
     // cleanmgr /sagerun:99 then runs on every drive (HeMiMizer runs as administrator) – except the ones that delete the
     // user's own files or the way back: Downloads, the Recycle Bin, the previous Windows (Windows.old) and the versions
     // of File History (audit 2026-11-24: they were all ticked); their flag of an earlier run is taken away
-    c.log(tr("Disk Cleanup (can take a while)", "Vyčištění disku (může trvat dlouho)"));
+    c.log(tr(
+        "Disk Cleanup (can take a while)",
+        "Vyčištění disku (může trvat dlouho)",
+    ));
     sys::ps(
         "$keep = 'DownloadsFolder','Recycle Bin','Previous Installations','User file versions'\r\n\
          Get-ChildItem 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VolumeCaches' | ForEach-Object { \
@@ -545,7 +823,10 @@ Delete-DeliveryOptimizationCache -Force -ErrorAction SilentlyContinue
     }
 
     // the very last thing: the downloaded updates (Windows Update must be stopped for it)
-    c.log(tr("Deleting the downloaded updates", "Mažu stažené aktualizace"));
+    c.log(tr(
+        "Deleting the downloaded updates",
+        "Mažu stažené aktualizace",
+    ));
     sys::ps(
         r#"
 Stop-Service wuauserv, bits, dosvc -Force -ErrorAction SilentlyContinue
@@ -553,12 +834,23 @@ Remove-Item "$env:SystemRoot\SoftwareDistribution\Download\*" -Recurse -Force -E
 Start-Service bits, wuauserv -ErrorAction SilentlyContinue
 "#,
     )?;
-    let left = std::fs::read_dir(format!(r"{}\SoftwareDistribution\Download", sys::env("SystemRoot", r"C:\Windows"))).map(|d| d.count()).unwrap_or(0);
+    let left = std::fs::read_dir(format!(
+        r"{}\SoftwareDistribution\Download",
+        sys::env("SystemRoot", r"C:\Windows")
+    ))
+    .map(|d| d.count())
+    .unwrap_or(0);
     if left > 0 {
-        sys::log(&format!("SoftwareDistribution\\Download: {left} items could not be deleted (in use)"));
+        sys::log(&format!(
+            "SoftwareDistribution\\Download: {left} items could not be deleted (in use)"
+        ));
     }
     let freed = free_c().saturating_sub(before);
-    Ok(format!("{} {:.1} GB", tr("Freed", "Uvolněno"), freed as f64 / 1e9))
+    Ok(format!(
+        "{} {:.1} GB",
+        tr("Freed", "Uvolněno"),
+        freed as f64 / 1e9
+    ))
 }
 
 // ---------------------------------------------------------------- display
@@ -567,8 +859,9 @@ Start-Service bits, wuauserv -ErrorAction SilentlyContinue
 pub fn display(c: &Ctx) -> Res {
     use std::mem::{size_of, zeroed};
     use windows_sys::Win32::Graphics::Gdi::{
-        CDS_UPDATEREGISTRY, ChangeDisplaySettingsExW, DEVMODEW, DISP_CHANGE_SUCCESSFUL, DISPLAY_DEVICE_ATTACHED_TO_DESKTOP, DISPLAY_DEVICEW,
-        DM_DISPLAYFREQUENCY, ENUM_CURRENT_SETTINGS, EnumDisplayDevicesW, EnumDisplaySettingsW,
+        CDS_UPDATEREGISTRY, ChangeDisplaySettingsExW, DEVMODEW, DISP_CHANGE_SUCCESSFUL,
+        DISPLAY_DEVICE_ATTACHED_TO_DESKTOP, DISPLAY_DEVICEW, DM_DISPLAYFREQUENCY,
+        ENUM_CURRENT_SETTINGS, EnumDisplayDevicesW, EnumDisplaySettingsW,
     };
     let mut done = Vec::new();
     for i in 0.. {
@@ -599,25 +892,48 @@ pub fn display(c: &Ctx) -> Res {
             if unsafe { EnumDisplaySettingsW(name.as_ptr(), j, &mut m) } == 0 {
                 break;
             }
-            if m.dmPelsWidth == cur.dmPelsWidth && m.dmPelsHeight == cur.dmPelsHeight && m.dmDisplayFrequency > best {
+            if m.dmPelsWidth == cur.dmPelsWidth
+                && m.dmPelsHeight == cur.dmPelsHeight
+                && m.dmDisplayFrequency > best
+            {
                 best = m.dmDisplayFrequency;
             }
         }
         if best > cur.dmDisplayFrequency {
-            c.log(format!("{}×{} → {best} Hz", cur.dmPelsWidth, cur.dmPelsHeight));
+            c.log(format!(
+                "{}×{} → {best} Hz",
+                cur.dmPelsWidth, cur.dmPelsHeight
+            ));
             cur.dmDisplayFrequency = best;
             cur.dmFields = DM_DISPLAYFREQUENCY;
             // SAFETY: `name` ends with a NUL; `cur` is a DEVMODEW Windows filled, only its frequency changed
-            let r = unsafe { ChangeDisplaySettingsExW(name.as_ptr(), &cur, std::ptr::null_mut(), CDS_UPDATEREGISTRY, std::ptr::null()) };
+            let r = unsafe {
+                ChangeDisplaySettingsExW(
+                    name.as_ptr(),
+                    &cur,
+                    std::ptr::null_mut(),
+                    CDS_UPDATEREGISTRY,
+                    std::ptr::null(),
+                )
+            };
             if r != DISP_CHANGE_SUCCESSFUL {
-                return Err(format!("{} {best} Hz ({r})", tr("The monitor did not accept", "Monitor nepřijal")));
+                return Err(format!(
+                    "{} {best} Hz ({r})",
+                    tr("The monitor did not accept", "Monitor nepřijal")
+                ));
             }
         }
-        done.push(format!("{}×{} @ {best} Hz", cur.dmPelsWidth, cur.dmPelsHeight));
+        done.push(format!(
+            "{}×{} @ {best} Hz",
+            cur.dmPelsWidth, cur.dmPelsHeight
+        ));
     }
     // the scaling (Settings → Display → Scale) per monitor; Windows applies it at the next sign-in
     if config::has("display-scaling.reg") {
-        sys::reg_import_under(&config::text("display-scaling.reg", true), &[r"HKEY_CURRENT_USER\Control Panel\Desktop\PerMonitorSettings"])?;
+        sys::reg_import_under(
+            &config::text("display-scaling.reg", true),
+            &[r"HKEY_CURRENT_USER\Control Panel\Desktop\PerMonitorSettings"],
+        )?;
         c.reboot();
     }
     Ok(done.join(", "))
@@ -639,31 +955,59 @@ pub struct Mouse {
 
 impl Mouse {
     pub fn now() -> Mouse {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETMOUSESPEED, SPI_GETWHEELSCROLLCHARS, SPI_GETWHEELSCROLLLINES, SystemParametersInfoW};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SPI_GETMOUSESPEED, SPI_GETWHEELSCROLLCHARS, SPI_GETWHEELSCROLLLINES,
+            SystemParametersInfoW,
+        };
         let get = |action, default: u32| {
             let mut v = 0u32;
             // SAFETY: these SPI_GET actions write one u32 into `v`
-            if unsafe { SystemParametersInfoW(action, 0, (&mut v as *mut u32).cast(), 0) } != 0 { v } else { default }
+            if unsafe { SystemParametersInfoW(action, 0, (&mut v as *mut u32).cast(), 0) } != 0 {
+                v
+            } else {
+                default
+            }
         };
         // SAFETY: no arguments, it only returns a number
-        let double = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() };
-        Mouse { speed: get(SPI_GETMOUSESPEED, 10), lines: get(SPI_GETWHEELSCROLLLINES, 3), chars: get(SPI_GETWHEELSCROLLCHARS, 3), double }
+        let double =
+            unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() };
+        Mouse {
+            speed: get(SPI_GETMOUSESPEED, 10),
+            lines: get(SPI_GETWHEELSCROLLLINES, 3),
+            chars: get(SPI_GETWHEELSCROLLCHARS, 3),
+            double,
+        }
     }
 
     pub fn to_text(&self) -> String {
-        format!("speed={}\r\nlines={}\r\nchars={}\r\ndouble={}\r\n", self.speed, self.lines, self.chars, self.double)
+        format!(
+            "speed={}\r\nlines={}\r\nchars={}\r\ndouble={}\r\n",
+            self.speed, self.lines, self.chars, self.double
+        )
     }
 
     fn from_text(t: &str) -> Option<Mouse> {
-        let get = |name: &str| t.lines().find_map(|l| l.trim().strip_prefix(&format!("{name}=")).and_then(|v| v.trim().parse::<u32>().ok()));
-        Some(Mouse { speed: get("speed")?.clamp(1, 20), lines: get("lines").unwrap_or(3), chars: get("chars").unwrap_or(3), double: get("double").unwrap_or(500) })
+        let get = |name: &str| {
+            t.lines().find_map(|l| {
+                l.trim()
+                    .strip_prefix(&format!("{name}="))
+                    .and_then(|v| v.trim().parse::<u32>().ok())
+            })
+        };
+        Some(Mouse {
+            speed: get("speed")?.clamp(1, 20),
+            lines: get("lines").unwrap_or(3),
+            chars: get("chars").unwrap_or(3),
+            double: get("double").unwrap_or(500),
+        })
     }
 }
 
 /// The step "Mouse": the pointer speed, scrolling and double-click time from the backup (saved for the user, at once).
 pub fn mouse(_c: &Ctx) -> Res {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        SPI_SETDOUBLECLICKTIME, SPI_SETMOUSESPEED, SPI_SETWHEELSCROLLCHARS, SPI_SETWHEELSCROLLLINES, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SystemParametersInfoW,
+        SPI_SETDOUBLECLICKTIME, SPI_SETMOUSESPEED, SPI_SETWHEELSCROLLCHARS,
+        SPI_SETWHEELSCROLLLINES, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SystemParametersInfoW,
     };
     let Some(m) = Mouse::from_text(&config::text("mouse.txt", false)) else {
         return Ok("Not in the backup".into());
@@ -677,7 +1021,10 @@ pub fn mouse(_c: &Ctx) -> Res {
         SystemParametersInfoW(SPI_SETWHEELSCROLLCHARS, m.chars, std::ptr::null_mut(), save);
         SystemParametersInfoW(SPI_SETDOUBLECLICKTIME, m.double, std::ptr::null_mut(), save);
     }
-    Ok(format!("speed {} of 20, {} lines per notch", m.speed, m.lines))
+    Ok(format!(
+        "speed {} of 20, {} lines per notch",
+        m.speed, m.lines
+    ))
 }
 
 // ---------------------------------------------------------------- the name of the PC
@@ -688,14 +1035,23 @@ fn pc_name() -> String {
 }
 
 pub fn rename_pc(c: &Ctx) -> Res {
-    use windows_sys::Win32::System::SystemInformation::{ComputerNamePhysicalDnsHostname, SetComputerNameExW};
+    use windows_sys::Win32::System::SystemInformation::{
+        ComputerNamePhysicalDnsHostname, SetComputerNameExW,
+    };
     let name = pc_name();
     let name = name.as_str();
     if name.is_empty() {
-        return Ok(tr("Skipped – no name chosen", "Přeskočeno – není zvolený název").into());
+        return Ok(tr(
+            "Skipped – no name chosen",
+            "Přeskočeno – není zvolený název",
+        )
+        .into());
     }
     if sys::env("COMPUTERNAME", "").eq_ignore_ascii_case(name) {
-        return Ok(format!("{} {name}", tr("The PC is already called", "PC se už jmenuje")));
+        return Ok(format!(
+            "{} {name}",
+            tr("The PC is already called", "PC se už jmenuje")
+        ));
     }
     let n = sys::wide(name);
     // SAFETY: `n` ends with a NUL
@@ -712,7 +1068,12 @@ pub fn rename_pc(c: &Ctx) -> Res {
 pub fn wifi(c: &Ctx) -> Res {
     let dir = config::dir().join("wifi");
     let files: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
-        .map(|r| r.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("xml"))).collect())
+        .map(|r| {
+            r.flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("xml")))
+                .collect()
+        })
         .unwrap_or_default();
     if files.is_empty() {
         return Ok(config::not_backed_up());
@@ -721,7 +1082,16 @@ pub fn wifi(c: &Ctx) -> Res {
     let mut n = 0;
     let mut last = String::new();
     for f in &files {
-        match sys::exec("netsh.exe", &["wlan", "add", "profile", &format!("filename={}", f.display()), "user=all"]) {
+        match sys::exec(
+            "netsh.exe",
+            &[
+                "wlan",
+                "add",
+                "profile",
+                &format!("filename={}", f.display()),
+                "user=all",
+            ],
+        ) {
             Ok(o) if o.code == 0 => n += 1,
             Ok(o) => last = o.text.trim().lines().last().unwrap_or("").to_string(),
             Err(e) => last = e,
@@ -738,25 +1108,43 @@ pub fn wifi(c: &Ctx) -> Res {
 /// The file of a line of fonts.txt: a plain file name (nothing before it, not "." or "..") of a font.
 pub fn font_file_ok(file: &str) -> bool {
     let p = std::path::Path::new(file);
-    let plain = !file.contains(['\\', '/', ':']) && p.file_name().is_some_and(|f| f == std::ffi::OsStr::new(file));
-    let font = p.extension().is_some_and(|e| ["ttf", "otf", "ttc", "otc", "fon", "fnt"].iter().any(|x| e.eq_ignore_ascii_case(x)));
+    let plain = !file.contains(['\\', '/', ':'])
+        && p.file_name()
+            .is_some_and(|f| f == std::ffi::OsStr::new(file));
+    let font = p.extension().is_some_and(|e| {
+        ["ttf", "otf", "ttc", "otc", "fon", "fnt"]
+            .iter()
+            .any(|x| e.eq_ignore_ascii_case(x))
+    });
     plain && font
 }
 
 pub fn fonts(c: &Ctx) -> Res {
     use windows_sys::Win32::Graphics::Gdi::AddFontResourceW;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_FONTCHANGE};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_FONTCHANGE,
+    };
     let dir = config::dir().join("fonts");
-    let Ok(list) = std::fs::read_to_string(dir.join("fonts.txt")) else { return Ok(config::not_backed_up()) };
+    let Ok(list) = std::fs::read_to_string(dir.join("fonts.txt")) else {
+        return Ok(config::not_backed_up());
+    };
     c.log("Fonts");
     let win_fonts = std::path::PathBuf::from(sys::env("SystemRoot", r"C:\Windows")).join("Fonts");
     let key = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts";
     let (mut n, mut failed) = (0, Vec::new());
     for line in list.lines().filter(|l| !l.trim().is_empty()) {
-        let Some((name, file)) = line.split_once('|') else { continue };
+        let Some((name, file)) = line.split_once('|') else {
+            continue;
+        };
         // only a plain name of a font file: no folder, no "..", no other place (audit 2026-11-24)
         if !font_file_ok(file) {
-            failed.push(format!("{file}: {}", tr("not a font file name – skipped", "není název souboru písma – přeskočeno")));
+            failed.push(format!(
+                "{file}: {}",
+                tr(
+                    "not a font file name – skipped",
+                    "není název souboru písma – přeskočeno"
+                )
+            ));
             continue;
         }
         let to = win_fonts.join(file);
@@ -776,7 +1164,21 @@ pub fn fonts(c: &Ctx) -> Res {
         n += 1;
     }
     // SAFETY: WM_FONTCHANGE carries no pointers; the result pointer may be null
-    unsafe { SendMessageTimeoutW(HWND_BROADCAST, WM_FONTCHANGE, 0, 0, SMTO_ABORTIFHUNG, 2000, std::ptr::null_mut()) };
+    unsafe {
+        SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_FONTCHANGE,
+            0,
+            0,
+            SMTO_ABORTIFHUNG,
+            2000,
+            std::ptr::null_mut(),
+        )
+    };
     let text = format!("{n} fonts");
-    if failed.is_empty() { Ok(text) } else { Err(format!("{text}\n{}", failed.join("\n"))) }
+    if failed.is_empty() {
+        Ok(text)
+    } else {
+        Err(format!("{text}\n{}", failed.join("\n")))
+    }
 }

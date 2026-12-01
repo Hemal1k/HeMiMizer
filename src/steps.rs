@@ -46,13 +46,28 @@ impl Step {
 
 macro_rules! step {
     ($id:expr, $g:ident, $te:expr, $tc:expr, $de:expr, $dc:expr, $f:expr) => {
-        Step { id: $id, group: Group::$g, title: ($te, $tc), detail: ($de, $dc), run: $f, restart_after: false }
+        Step {
+            id: $id,
+            group: Group::$g,
+            title: ($te, $tc),
+            detail: ($de, $dc),
+            run: $f,
+            restart_after: false,
+        }
     };
 }
 
 pub fn all() -> Vec<Step> {
     let mut v = vec![
-        step!("7zip", Programs, "7-Zip", "7-Zip", "The newest 64-bit version; opens archives", "Nejnovější 64bit verze; otevírá archivy", programs::seven_zip),
+        step!(
+            "7zip",
+            Programs,
+            "7-Zip",
+            "7-Zip",
+            "The newest 64-bit version; opens archives",
+            "Nejnovější 64bit verze; otevírá archivy",
+            programs::seven_zip
+        ),
         step!(
             "vlc",
             Programs,
@@ -71,7 +86,15 @@ pub fn all() -> Vec<Step> {
             "Nastavení a rozšíření ze zálohy; jen blokování reklam – Leo AI, krypto, VPN, Tor, News… vypnuté",
             programs::brave
         ),
-        step!("steam", Programs, "Steam", "Steam", "Without a desktop shortcut", "Bez zástupce na ploše", programs::steam),
+        step!(
+            "steam",
+            Programs,
+            "Steam",
+            "Steam",
+            "Without a desktop shortcut",
+            "Bez zástupce na ploše",
+            programs::steam
+        ),
         step!(
             "qbittorrent",
             Programs,
@@ -90,7 +113,15 @@ pub fn all() -> Vec<Step> {
             "Visual C++ 2005–2026 (x64 + x86), DirectX, .NET Desktop Runtime",
             programs::runtimes
         ),
-        step!("restore-point", Windows, "Restore point", "Bod obnovení", "A restore point before anything is changed", "Bod obnovení, než se cokoli změní", crate::debloat::restore_point),
+        step!(
+            "restore-point",
+            Windows,
+            "Restore point",
+            "Bod obnovení",
+            "A restore point before anything is changed",
+            "Bod obnovení, než se cokoli změní",
+            crate::debloat::restore_point
+        ),
         step!(
             "microsoft-apps",
             Cleanup,
@@ -100,7 +131,15 @@ pub fn all() -> Vec<Step> {
             "Clipchamp, Zprávy, Počasí, Solitaire, Teams (osobní), nový Outlook, To Do, Tipy, Centrum Feedback Hub, Mapy, Propojení s telefonem…",
             crate::debloat::microsoft_apps
         ),
-        step!("xbox-apps", Cleanup, "Xbox apps", "Aplikace Xbox", "The Xbox app, Game Bar and their helpers – keep them for games from the Xbox app or Game Pass", "Aplikace Xbox, Herní panel a jejich doplňky – nech je, pokud hraješ hry z aplikace Xbox nebo Game Pass", crate::debloat::xbox_apps),
+        step!(
+            "xbox-apps",
+            Cleanup,
+            "Xbox apps",
+            "Aplikace Xbox",
+            "The Xbox app, Game Bar and their helpers – keep them for games from the Xbox app or Game Pass",
+            "Aplikace Xbox, Herní panel a jejich doplňky – nech je, pokud hraješ hry z aplikace Xbox nebo Game Pass",
+            crate::debloat::xbox_apps
+        ),
         step!(
             "ad-software",
             Cleanup,
@@ -110,7 +149,15 @@ pub fn all() -> Vec<Step> {
             "Candy Crush, TikTok, Booking, Netflix a podobné aplikace, jen když je do Windows dal výrobce (tvoje ze Storu zůstanou); ExpressVPN a WildTangent podle přesného ID ve wingetu; antiviry se jen vypíšou, nikdy neodeberou",
             crate::debloat::ad_software
         ),
-        step!("hibernation", Windows, "Hibernation off", "Vypnout hibernaci", "Frees the space hiberfil.sys takes (several GB); Fast startup goes with it", "Uvolní místo souboru hiberfil.sys (několik GB); zmizí i Rychlé spuštění", crate::debloat::hibernation_off),
+        step!(
+            "hibernation",
+            Windows,
+            "Hibernation off",
+            "Vypnout hibernaci",
+            "Frees the space hiberfil.sys takes (several GB); Fast startup goes with it",
+            "Uvolní místo souboru hiberfil.sys (několik GB); zmizí i Rychlé spuštění",
+            crate::debloat::hibernation_off
+        ),
         step!(
             "folders",
             Windows,
@@ -219,7 +266,15 @@ pub fn all() -> Vec<Step> {
             "Nastavení Adrenalinu ze zálohy; OC profil se uloží do Dokumenty\\HeMiMizer",
             drivers::gpu_settings
         ),
-        step!("display", Drivers, "Monitor", "Monitor", "The highest refresh rate of each monitor; the scaling from the backup", "Nejvyšší obnovovací frekvence každého monitoru; měřítko ze zálohy", windows::display),
+        step!(
+            "display",
+            Drivers,
+            "Monitor",
+            "Monitor",
+            "The highest refresh rate of each monitor; the scaling from the backup",
+            "Nejvyšší obnovovací frekvence každého monitoru; měřítko ze zálohy",
+            windows::display
+        ),
         step!(
             "features",
             Windows,
@@ -274,9 +329,33 @@ pub fn all() -> Vec<Step> {
             "Nainstaluje všechny aktualizace kromě ovladačů; další produkty Microsoftu zapnuté, stahování z jiných PC vypnuté",
             windows::windows_update
         ),
-        step!("mouse-settings", Windows, "Mouse", "Myš", "Pointer speed, scrolling and double-click speed from the backup", "Rychlost ukazatele, posouvání a dvojklik ze zálohy", windows::mouse),
-        step!("wifi", Windows, "Wi-Fi networks", "Sítě Wi-Fi", "The saved networks from the backup, with their passwords", "Uložené sítě ze zálohy i s hesly", windows::wifi),
-        step!("fonts", Windows, "Fonts", "Písma", "The fonts installed on the old PC, from the backup", "Písma nainstalovaná na starém PC, ze zálohy", windows::fonts),
+        step!(
+            "mouse-settings",
+            Windows,
+            "Mouse",
+            "Myš",
+            "Pointer speed, scrolling and double-click speed from the backup",
+            "Rychlost ukazatele, posouvání a dvojklik ze zálohy",
+            windows::mouse
+        ),
+        step!(
+            "wifi",
+            Windows,
+            "Wi-Fi networks",
+            "Sítě Wi-Fi",
+            "The saved networks from the backup, with their passwords",
+            "Uložené sítě ze zálohy i s hesly",
+            windows::wifi
+        ),
+        step!(
+            "fonts",
+            Windows,
+            "Fonts",
+            "Písma",
+            "The fonts installed on the old PC, from the backup",
+            "Písma nainstalovaná na starém PC, ze zálohy",
+            windows::fonts
+        ),
         step!(
             "appearance",
             Windows,
@@ -313,7 +392,15 @@ pub fn all() -> Vec<Step> {
             "Start a hlavní panel připnuté jako v záloze",
             windows::pins
         ),
-        step!("pc-name", Windows, "PC name", "Název PC", "The name of the PC", "Název počítače", windows::rename_pc),
+        step!(
+            "pc-name",
+            Windows,
+            "PC name",
+            "Název PC",
+            "The name of the PC",
+            "Název počítače",
+            windows::rename_pc
+        ),
         step!(
             "shortcuts",
             Programs,
@@ -340,9 +427,46 @@ pub fn all() -> Vec<Step> {
     // Microsoft Store, Windows features (.NET 3.5 comes from Windows Update) and Windows Update – again after every
     // restart until nothing is left –, and the clean-up last (it also deletes the downloaded updates)
     const ORDER: &[&str] = &[
-        "restore-point", "offline", "wifi", "drives", "no-wu-drivers", "chipset", "gpu", "gpu-settings", "display", "7zip", "vlc", "brave", "steam", "qbittorrent", "programs",
-        "app-settings", "fonts", "runtimes", "appearance", "wallpaper", "explorer", "tweaks", "mouse-settings", "defender",
-        "hibernation", "startup", "folders", "pc-name", "microsoft-apps", "xbox-apps", "ad-software", "internet", "downloads", "hemidock", "store", "pins", "shortcuts", "features", "windows-update", "cleanup",
+        "restore-point",
+        "offline",
+        "wifi",
+        "drives",
+        "no-wu-drivers",
+        "chipset",
+        "gpu",
+        "gpu-settings",
+        "display",
+        "7zip",
+        "vlc",
+        "brave",
+        "steam",
+        "qbittorrent",
+        "programs",
+        "app-settings",
+        "fonts",
+        "runtimes",
+        "appearance",
+        "wallpaper",
+        "explorer",
+        "tweaks",
+        "mouse-settings",
+        "defender",
+        "hibernation",
+        "startup",
+        "folders",
+        "pc-name",
+        "microsoft-apps",
+        "xbox-apps",
+        "ad-software",
+        "internet",
+        "downloads",
+        "hemidock",
+        "store",
+        "pins",
+        "shortcuts",
+        "features",
+        "windows-update",
+        "cleanup",
     ];
     v.sort_by_key(|s| ORDER.iter().position(|o| *o == s.id).unwrap_or(usize::MAX));
     for s in v.iter_mut() {
@@ -377,8 +501,16 @@ fn restore_folders(c: &Ctx) -> Res {
             failed.push(format!("{}: {e}", to.display()));
         }
     }
-    let text = crate::i18n::count(plan.folders.len() - failed.len(), ("folder", "folders"), ("složka", "složky", "složek"));
-    if failed.is_empty() { Ok(text) } else { Err(format!("{text}\n{}", failed.join("\n"))) }
+    let text = crate::i18n::count(
+        plan.folders.len() - failed.len(),
+        ("folder", "folders"),
+        ("složka", "složky", "složek"),
+    );
+    if failed.is_empty() {
+        Ok(text)
+    } else {
+        Err(format!("{text}\n{}", failed.join("\n")))
+    }
 }
 
 /// Windows Update runs again after its restart (until it finds nothing); at most this many rounds.
@@ -398,7 +530,10 @@ pub enum Event {
     /// Downloads failed: (id, name, error) – the window asks for the files or another try.
     NeedFiles(Vec<(String, String, String)>),
     /// `resume`: the rest continues after the restart (the PC should restart now).
-    Finished { reboot: bool, resume: bool },
+    Finished {
+        reboot: bool,
+        resume: bool,
+    },
 }
 
 pub struct Ctx {
@@ -460,7 +595,11 @@ fn todo_file() -> PathBuf {
 fn todo_add(line: &str) {
     use std::io::Write;
     let _ = std::fs::create_dir_all(data_dir());
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(todo_file()) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(todo_file())
+    {
         let _ = writeln!(f, "{line}");
     }
 }
@@ -476,7 +615,10 @@ pub fn origin_file() -> PathBuf {
 fn write_todo() -> Option<PathBuf> {
     let dir = sys::log_path().parent()?.to_path_buf();
     let mut t = String::new();
-    t.push_str(tr("HeMiMizer – left to do by hand\r\n\r\n", "HeMiMizer – zbývá udělat ručně\r\n\r\n"));
+    t.push_str(tr(
+        "HeMiMizer – left to do by hand\r\n\r\n",
+        "HeMiMizer – zbývá udělat ručně\r\n\r\n",
+    ));
     let apps = crate::catalog::default_apps(&crate::plan::Plan::load().unwrap_or_default());
     if !apps.is_empty() {
         t.push_str(&format!(
@@ -493,9 +635,16 @@ fn write_todo() -> Option<PathBuf> {
     // only when a log is written (Debug, or Settings → Logging on)
     let log = sys::log_path();
     if !log.as_os_str().is_empty() {
-        t.push_str(&format!("{} {}\r\n", tr("\r\nThe details are in", "\r\nPodrobnosti jsou v"), log.display()));
+        t.push_str(&format!(
+            "{} {}\r\n",
+            tr("\r\nThe details are in", "\r\nPodrobnosti jsou v"),
+            log.display()
+        ));
     }
-    let file = dir.join(tr("HeMiMizer - to do by hand.txt", "HeMiMizer - udělat ručně.txt"));
+    let file = dir.join(tr(
+        "HeMiMizer - to do by hand.txt",
+        "HeMiMizer - udělat ručně.txt",
+    ));
     let mut bytes = vec![0xEF, 0xBB, 0xBF];
     bytes.extend_from_slice(t.as_bytes());
     std::fs::write(&file, bytes).ok()?;
@@ -513,7 +662,9 @@ pub fn fresh_start() {
 fn on_fixed_disk(path: &std::path::Path) -> bool {
     use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
     let s = path.display().to_string();
-    let Some(root) = s.get(..3).filter(|r| r.ends_with(":\\")) else { return false };
+    let Some(root) = s.get(..3).filter(|r| r.ends_with(":\\")) else {
+        return false;
+    };
     let w = sys::wide(root);
     // SAFETY: `w` ends with a NUL
     unsafe { GetDriveTypeW(w.as_ptr()) == 3 }
@@ -521,7 +672,10 @@ fn on_fixed_disk(path: &std::path::Path) -> bool {
 
 /// The folder HeMiMizer was started from at first (also after the restarts, when its copy runs).
 fn original_dir() -> PathBuf {
-    let origin = std::fs::read_to_string(origin_file()).ok().map(|s| PathBuf::from(s.trim())).filter(|p| p.exists());
+    let origin = std::fs::read_to_string(origin_file())
+        .ok()
+        .map(|s| PathBuf::from(s.trim()))
+        .filter(|p| p.exists());
     origin.unwrap_or_else(crate::config::exe_dir)
 }
 
@@ -543,21 +697,32 @@ pub fn remove_myself() {
     let fixed = on_fixed_disk(&original);
     // installed by its installer: the program stays (it is removed by uninstalling it), only its data goes
     let installed = crate::selfupdate::installed_in(&original).is_some();
-    sys::log(&format!("removing HeMiMizer (its folder too: {fixed}, installed: {installed})"));
+    sys::log(&format!(
+        "removing HeMiMizer (its folder too: {fixed}, installed: {installed})"
+    ));
     let home = original.join(crate::config::HOME);
     if cfg!(debug_assertions) && fixed {
         // Debug: the log into %ProgramData%\HeMiMizer before its folder goes
         sys::log_close();
         let _ = std::fs::create_dir_all(&local);
         if let Ok(rd) = std::fs::read_dir(&home) {
-            for e in rd.flatten().filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("log") || x.eq_ignore_ascii_case("txt"))) {
+            for e in rd.flatten().filter(|e| {
+                e.path()
+                    .extension()
+                    .is_some_and(|x| x.eq_ignore_ascii_case("log") || x.eq_ignore_ascii_case("txt"))
+            }) {
                 let _ = std::fs::copy(e.path(), local.join(e.file_name()));
             }
         }
     }
     // %LOCALAPPDATA%\HeMiMizer: where HeMiMizer up to 1.5.0 kept the copy for the restarts and its state
     let old_local = PathBuf::from(sys::env("LOCALAPPDATA", "")).join("HeMiMizer");
-    for d in [std::env::temp_dir().join("HeMiMizer"), sys::work_dir(), local.join("app"), old_local.join("app")] {
+    for d in [
+        std::env::temp_dir().join("HeMiMizer"),
+        sys::work_dir(),
+        local.join("app"),
+        old_local.join("app"),
+    ] {
         let _ = std::fs::remove_dir_all(d);
     }
     if !cfg!(debug_assertions) {
@@ -565,7 +730,12 @@ pub fn remove_myself() {
     }
     let _ = std::fs::remove_file(std::env::temp_dir().join("HeMiMizer-ThirdPartyNotices.txt"));
     if cfg!(debug_assertions) {
-        for f in [todo_file(), origin_file(), resume_file(), local.join("wu-rounds.txt")] {
+        for f in [
+            todo_file(),
+            origin_file(),
+            resume_file(),
+            local.join("wu-rounds.txt"),
+        ] {
             let _ = std::fs::remove_file(f);
         }
     } else {
@@ -583,7 +753,9 @@ pub fn remove_myself() {
         }
     }
     // the copy for the restarts (or the exe itself) is still running: at the next restart, with its folders
-    if exe.exists() && ((fixed && !(installed && exe.starts_with(&original))) || exe.starts_with(&local)) {
+    if exe.exists()
+        && ((fixed && !(installed && exe.starts_with(&original))) || exe.starts_with(&local))
+    {
         delete_at_restart(&exe);
         if exe.starts_with(local.join("app")) {
             delete_at_restart(&local.join("app"));
@@ -606,7 +778,14 @@ const TASK: &str = "HeMiMizer - continue";
 
 /// The ids of the steps left for after the restart (written by the run before it).
 pub fn pending_resume() -> Vec<String> {
-    std::fs::read_to_string(resume_file()).map(|t| t.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()).unwrap_or_default()
+    std::fs::read_to_string(resume_file())
+        .map(|t| {
+            t.lines()
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Err when the task is there and could not be deleted (it would start HeMiMizer as administrator at a sign-in).
@@ -629,16 +808,24 @@ fn schedule_resume(ids: &[&str]) -> Result<(), String> {
     let target = app.join("HeMiMizer.exe");
     if exe != target {
         let _ = std::fs::remove_dir_all(&app);
-        std::fs::create_dir_all(app.join(crate::config::HOME).join("config")).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(app.join(crate::config::HOME).join("config"))
+            .map_err(|e| e.to_string())?;
         std::fs::copy(&exe, &target).map_err(|e| e.to_string())?;
         if let Ok(rd) = std::fs::read_dir(crate::config::dir()) {
             for e in rd.flatten() {
-                let _ = std::fs::copy(e.path(), app.join(crate::config::HOME).join("config").join(e.file_name()));
+                let _ = std::fs::copy(
+                    e.path(),
+                    app.join(crate::config::HOME)
+                        .join("config")
+                        .join(e.file_name()),
+                );
             }
         }
     }
     std::fs::write(resume_file(), ids.join("\r\n")).map_err(|e| e.to_string())?;
-    if !origin_file().exists() && let Some(d) = exe.parent() {
+    if !origin_file().exists()
+        && let Some(d) = exe.parent()
+    {
         let _ = std::fs::write(origin_file(), d.display().to_string());
     }
     // an interactive task of this user needs no password; "highest" = as administrator without UAC
@@ -656,12 +843,28 @@ fn schedule_resume(ids: &[&str]) -> Result<(), String> {
 }
 
 /// Runs the chosen steps one after another on its own thread.
-pub fn run(chosen: Vec<usize>, passwords: Vec<(String, String, String)>, tx: Sender<Event>, repaint: impl Fn() + Send + 'static) {
+pub fn run(
+    chosen: Vec<usize>,
+    passwords: Vec<(String, String, String)>,
+    tx: Sender<Event>,
+    repaint: impl Fn() + Send + 'static,
+) {
     std::thread::spawn(move || {
         let steps = all();
         let _ = std::fs::create_dir_all(data_dir());
-        let ctx = Ctx { tx: tx.clone(), reboot: AtomicBool::new(false), passwords };
-        ctx.write(&format!("==== Run: {} ====", chosen.iter().map(|&i| steps[i].id).collect::<Vec<_>>().join(", ")));
+        let ctx = Ctx {
+            tx: tx.clone(),
+            reboot: AtomicBool::new(false),
+            passwords,
+        };
+        ctx.write(&format!(
+            "==== Run: {} ====",
+            chosen
+                .iter()
+                .map(|&i| steps[i].id)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
         if let Err(e) = clear_resume() {
             ctx.note(format!("The scheduled task \"{TASK}\" could not be deleted – delete it in Task Scheduler: {e}"));
         }
@@ -687,14 +890,24 @@ pub fn run(chosen: Vec<usize>, passwords: Vec<(String, String, String)>, tx: Sen
             // catches a panic only in builds with unwinding (Debug, tests); the release has panic = "abort", so its
             // steps must not panic at all (no unwrap on data from files or from the user)
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (s.run)(&ctx)))
-                .unwrap_or_else(|_| Err(tr("The step failed unexpectedly.", "Krok neočekávaně selhal.").into()));
+                .unwrap_or_else(|_| {
+                    Err(tr("The step failed unexpectedly.", "Krok neočekávaně selhal.").into())
+                });
             let secs = started.elapsed().as_secs();
             // offline and its installer is not in the backup: again after the internet (and the downloads) – when
             // that is still ahead; else it is an error like any other
             if r.as_ref().err().is_some_and(|e| e == NEEDS_INTERNET) {
-                let ahead = |id: &str| chosen[k + 1..].iter().position(|&j| steps[j].id == id).map(|p| k + 1 + p);
+                let ahead = |id: &str| {
+                    chosen[k + 1..]
+                        .iter()
+                        .position(|&j| steps[j].id == id)
+                        .map(|p| k + 1 + p)
+                };
                 if let Some(at) = ahead("downloads").or_else(|| ahead("internet")) {
-                    ctx.write(&format!("---------- LATER {} (offline, after the internet)", s.id));
+                    ctx.write(&format!(
+                        "---------- LATER {} (offline, after the internet)",
+                        s.id
+                    ));
                     chosen.insert(at + 1, i);
                     chosen.remove(k);
                     let _ = tx.send(Event::Later(i));
@@ -706,7 +919,11 @@ pub fn run(chosen: Vec<usize>, passwords: Vec<(String, String, String)>, tx: Sen
                 Ok(m) => ctx.write(&format!("---------- OK {} in {secs} s: {m}", s.id)),
                 Err(e) => {
                     ctx.write(&format!("---------- ERROR {} in {secs} s: {e}", s.id));
-                    todo_add(&format!("- {} {}: {e}", tr("Failed:", "Selhalo:"), s.title()));
+                    todo_add(&format!(
+                        "- {} {}: {e}",
+                        tr("Failed:", "Selhalo:"),
+                        s.title()
+                    ));
                 }
             }
             let _ = tx.send(Event::Done(i, r));
@@ -715,7 +932,11 @@ pub fn run(chosen: Vec<usize>, passwords: Vec<(String, String, String)>, tx: Sen
             // Windows Update again after its restart, until it finds nothing (and nothing waits for a restart)
             if s.id == "windows-update" && ctx.reboot.load(Ordering::Relaxed) {
                 let rounds_file = data_dir().join("wu-rounds.txt");
-                let rounds: u32 = std::fs::read_to_string(&rounds_file).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0) + 1;
+                let rounds: u32 = std::fs::read_to_string(&rounds_file)
+                    .ok()
+                    .and_then(|t| t.trim().parse().ok())
+                    .unwrap_or(0)
+                    + 1;
                 let _ = std::fs::write(&rounds_file, rounds.to_string());
                 if rounds < WU_ROUNDS {
                     rest.insert(0, s.id);
@@ -728,7 +949,13 @@ pub fn run(chosen: Vec<usize>, passwords: Vec<(String, String, String)>, tx: Sen
                         resume = true;
                         break;
                     }
-                    Err(e) => ctx.note(format!("{}: {e}", tr("Continuing after a restart could not be set up", "Pokračování po restartu nešlo nastavit"))),
+                    Err(e) => ctx.note(format!(
+                        "{}: {e}",
+                        tr(
+                            "Continuing after a restart could not be set up",
+                            "Pokračování po restartu nešlo nastavit"
+                        )
+                    )),
                 }
             }
             k += 1;
@@ -744,7 +971,10 @@ pub fn run(chosen: Vec<usize>, passwords: Vec<(String, String, String)>, tx: Sen
             }
             let _ = std::fs::remove_file(todo_file());
         }
-        let _ = tx.send(Event::Finished { reboot: ctx.reboot.load(Ordering::Relaxed), resume });
+        let _ = tx.send(Event::Finished {
+            reboot: ctx.reboot.load(Ordering::Relaxed),
+            resume,
+        });
         repaint();
     });
 }
@@ -755,21 +985,41 @@ pub fn check_links() -> Vec<(String, Result<String, String>)> {
     let checks: [(&str, Link); 7] = [
         ("7-Zip", programs::url_7zip),
         ("VLC", programs::url_vlc),
-        ("Brave", || programs::brave_version().map(|v| format!("Brave {v}")).ok_or_else(|| "GitHub".to_string())),
+        ("Brave", || {
+            programs::brave_version()
+                .map(|v| format!("Brave {v}"))
+                .ok_or_else(|| "GitHub".to_string())
+        }),
         ("Steam", programs::url_steam),
         ("qBittorrent", programs::url_qbittorrent),
         ("AMD chipset", drivers::url_chipset),
         ("AMD Adrenalin", drivers::url_gpu),
     ];
     let mut out: Vec<(String, Result<String, String>)> = std::thread::scope(|s| {
-        let hs: Vec<_> = checks.iter().map(|(n, f)| (n.to_string(), s.spawn(f))).collect();
-        hs.into_iter().map(|(n, h)| (n, h.join().unwrap_or_else(|_| Err("?".into())))).collect()
+        let hs: Vec<_> = checks
+            .iter()
+            .map(|(n, f)| (n.to_string(), s.spawn(f)))
+            .collect();
+        hs.into_iter()
+            .map(|(n, h)| (n, h.join().unwrap_or_else(|_| Err("?".into()))))
+            .collect()
     });
-    out.push((".NET Desktop Runtime".into(), programs::dotnet_versions().map(|v| v.join(", "))));
+    out.push((
+        ".NET Desktop Runtime".into(),
+        programs::dotnet_versions().map(|v| v.join(", ")),
+    ));
     // the link itself is long; the file name (with the version) says enough
     for (_, r) in out.iter_mut() {
         if let Ok(u) = r {
-            let name = u.split('?').next().unwrap_or(u).trim_end_matches("/download").rsplit('/').next().unwrap_or(u).to_string();
+            let name = u
+                .split('?')
+                .next()
+                .unwrap_or(u)
+                .trim_end_matches("/download")
+                .rsplit('/')
+                .next()
+                .unwrap_or(u)
+                .to_string();
             *u = name;
         }
     }
@@ -784,12 +1034,26 @@ pub fn applies(id: &str) -> bool {
         return false;
     }
     let plan = crate::plan::Plan::load().unwrap_or_default();
-    let has_file = |prefix: &str| std::fs::read_dir(config::dir()).is_ok_and(|r| r.flatten().any(|e| e.file_name().to_string_lossy().to_lowercase().starts_with(prefix)));
+    let has_file = |prefix: &str| {
+        std::fs::read_dir(config::dir()).is_ok_and(|r| {
+            r.flatten().any(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .to_lowercase()
+                    .starts_with(prefix)
+            })
+        })
+    };
     match id {
         "7zip" | "vlc" | "brave" | "steam" | "qbittorrent" | "hemidock" => plan.has(id),
         "chipset" => plan.has("amd-chipset"),
         "gpu" | "gpu-settings" => plan.has("amd-gpu"),
-        "programs" => plan.apps.iter().any(|a| !crate::install::OWN_STEPS.contains(&a.as_str()) && crate::catalog::find(a).is_some_and(|i| i.group != crate::catalog::Group::Driver || a == "nvidia" || a == "intel")),
+        "programs" => plan.apps.iter().any(|a| {
+            !crate::install::OWN_STEPS.contains(&a.as_str())
+                && crate::catalog::find(a).is_some_and(|i| {
+                    i.group != crate::catalog::Group::Driver || a == "nvidia" || a == "intel"
+                })
+        }),
         "pc-name" => !config::text("pc-name.txt", false).trim().is_empty(),
         "wifi" => config::dir().join("wifi").is_dir(),
         "fonts" => config::dir().join("fonts").join("fonts.txt").is_file(),
@@ -799,7 +1063,9 @@ pub fn applies(id: &str) -> bool {
         "folders" => !plan.folders.is_empty(),
         "app-settings" => config::home().join("apps").is_dir(),
         "shortcuts" => !crate::shortcuts::programs(&plan).is_empty(),
-        "tweaks" => crate::tweaks::ALL.iter().any(|t| plan.windows_on(t.id) && crate::tweaks::offered(t.id, &plan)),
+        "tweaks" => crate::tweaks::ALL
+            .iter()
+            .any(|t| plan.windows_on(t.id) && crate::tweaks::offered(t.id, &plan)),
         "wallpaper" => has_file("wallpaper."),
         "explorer" => config::has("explorer-view.reg"),
         "appearance" => config::has("appearance.reg"),

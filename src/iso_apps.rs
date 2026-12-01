@@ -27,42 +27,145 @@
 use crate::sys;
 use std::path::{Path, PathBuf};
 
-/// The most used apps, offered as ticks: (winget id, name). All have an installer for all users.
-pub const POPULAR: &[(&str, &str)] = &[
-    ("7zip.7zip", "7-Zip"),
-    ("VideoLAN.VLC", "VLC media player"),
-    ("Google.Chrome", "Google Chrome"),
-    ("Mozilla.Firefox", "Mozilla Firefox"),
-    ("Brave.Brave", "Brave"),
-    ("Notepad++.Notepad++", "Notepad++"),
-    ("Adobe.Acrobat.Reader.64-bit", "Adobe Acrobat Reader"),
-    ("TheDocumentFoundation.LibreOffice", "LibreOffice"),
-    ("Valve.Steam", "Steam"),
-    ("Microsoft.PowerToys", "PowerToys"),
-    ("voidtools.Everything", "Everything"),
-    ("Microsoft.VCRedist.2015+.x64", "Visual C++ 2015-2022"),
+/// The groups of [`POPULAR`], in the order shown.
+pub const CATEGORIES: &[&str] = &[
+    "Browsers",
+    "Multimedia and photos",
+    "Office, PDF and mail",
+    "Tools",
+    "Games",
+    "Developers",
+    "Libraries apps need",
+];
+
+/// The most used apps, offered as ticks: (winget id, name, its group in [`CATEGORIES`]). All have an installer winget can
+/// run quietly (checked 2026-12-01).
+pub const POPULAR: &[(&str, &str, &str)] = &[
+    ("Google.Chrome", "Google Chrome", "Browsers"),
+    ("Mozilla.Firefox", "Mozilla Firefox", "Browsers"),
+    ("Brave.Brave", "Brave", "Browsers"),
+    ("LibreWolf.LibreWolf", "LibreWolf", "Browsers"),
+    ("VideoLAN.VLC", "VLC media player", "Multimedia and photos"),
+    ("clsid2.mpc-hc", "MPC-HC", "Multimedia and photos"),
+    ("Audacity.Audacity", "Audacity", "Multimedia and photos"),
+    (
+        "OBSProject.OBSStudio",
+        "OBS Studio",
+        "Multimedia and photos",
+    ),
+    ("HandBrake.HandBrake", "HandBrake", "Multimedia and photos"),
+    ("GIMP.GIMP.3", "GIMP", "Multimedia and photos"),
+    ("KDE.Krita", "Krita", "Multimedia and photos"),
+    (
+        "TheDocumentFoundation.LibreOffice",
+        "LibreOffice",
+        "Office, PDF and mail",
+    ),
+    (
+        "ONLYOFFICE.DesktopEditors",
+        "ONLYOFFICE",
+        "Office, PDF and mail",
+    ),
+    (
+        "Adobe.Acrobat.Reader.64-bit",
+        "Adobe Acrobat Reader",
+        "Office, PDF and mail",
+    ),
+    (
+        "Mozilla.Thunderbird",
+        "Mozilla Thunderbird",
+        "Office, PDF and mail",
+    ),
+    ("Zoom.Zoom", "Zoom", "Office, PDF and mail"),
+    ("7zip.7zip", "7-Zip", "Tools"),
+    ("Notepad++.Notepad++", "Notepad++", "Tools"),
+    ("Microsoft.PowerToys", "PowerToys", "Tools"),
+    ("voidtools.Everything", "Everything", "Tools"),
+    ("ShareX.ShareX", "ShareX", "Tools"),
+    ("WinDirStat.WinDirStat", "WinDirStat", "Tools"),
+    ("KeePassXCTeam.KeePassXC", "KeePassXC", "Tools"),
+    ("CPUID.CPU-Z", "CPU-Z", "Tools"),
+    ("REALiX.HWiNFO", "HWiNFO", "Tools"),
+    (
+        "CrystalDewWorld.CrystalDiskInfo",
+        "CrystalDiskInfo",
+        "Tools",
+    ),
+    ("qBittorrent.qBittorrent", "qBittorrent", "Tools"),
+    ("Valve.Steam", "Steam", "Games"),
+    (
+        "EpicGames.EpicGamesLauncher",
+        "Epic Games Launcher",
+        "Games",
+    ),
+    ("GOG.Galaxy", "GOG GALAXY", "Games"),
+    ("ElectronicArts.EADesktop", "EA app", "Games"),
+    ("Ubisoft.Connect", "Ubisoft Connect", "Games"),
+    (
+        "Microsoft.VisualStudioCode",
+        "Visual Studio Code",
+        "Developers",
+    ),
+    ("Git.Git", "Git", "Developers"),
+    ("Python.Python.3.13", "Python 3.13", "Developers"),
+    (
+        "Microsoft.VCRedist.2015+.x64",
+        "Visual C++ 2015-2022",
+        "Libraries apps need",
+    ),
+    (
+        "Microsoft.DotNet.DesktopRuntime.8",
+        ".NET Desktop Runtime 8",
+        "Libraries apps need",
+    ),
+    (
+        "Microsoft.DotNet.DesktopRuntime.9",
+        ".NET Desktop Runtime 9",
+        "Libraries apps need",
+    ),
 ];
 
 /// The drivers offered: (id, name, detail).
 pub const DRIVERS: &[(&str, &str, &str)] = &[
-    ("nvidia", "NVIDIA GeForce", "The newest Game Ready driver for GeForce cards in desktop PCs (about 1 GB)"),
-    ("amd-gpu", "AMD Radeon", "The newest AMD Software: Adrenalin Edition for Radeon RX cards (about 900 MB)"),
+    (
+        "nvidia",
+        "NVIDIA GeForce",
+        "The newest Game Ready driver for GeForce cards in desktop PCs (about 1 GB)",
+    ),
+    (
+        "amd-gpu",
+        "AMD Radeon",
+        "The newest AMD Software: Adrenalin Edition for Radeon RX cards (about 900 MB)",
+    ),
     ("amd-chipset", "AMD chipset", "For Ryzen PCs (AM4 / AM5)"),
-    ("intel-gpu", "Intel Arc / Iris Xe graphics", "The newest Intel graphics driver from Microsoft's Update Catalog (about 750 MB) – Windows takes it by itself on a PC with Intel Arc or Iris Xe graphics (Core 11th gen and newer)"),
-    ("intel", "Intel Driver & Support Assistant", "For the other Intel drivers (Wi-Fi, Bluetooth, chipset) – this app of Intel finds them after the first sign-in"),
+    (
+        "intel-gpu",
+        "Intel Arc / Iris Xe graphics",
+        "The newest Intel graphics driver from Microsoft's Update Catalog (about 750 MB) – Windows takes it by itself on a PC with Intel Arc or Iris Xe graphics (Core 11th gen and newer)",
+    ),
+    (
+        "intel",
+        "Intel Driver & Support Assistant",
+        "For the other Intel drivers (Wi-Fi, Bluetooth, chipset) – this app of Intel finds them after the first sign-in",
+    ),
 ];
 
 /// The id of the Intel graphics driver in [`DRIVERS`].
 pub const INTEL_GPU: &str = "intel-gpu";
 /// The search of the Update Catalog that finds the generic Intel graphics driver (Arc, Iris Xe – one package).
-const INTEL_GPU_SEARCH: &str = "https://www.catalog.update.microsoft.com/Search.aspx?q=Intel%20Arc%20graphics";
+const INTEL_GPU_SEARCH: &str =
+    "https://www.catalog.update.microsoft.com/Search.aspx?q=Intel%20Arc%20graphics";
 const INTEL_GPU_TITLE: &str = "Intel Corporation Display Driver Update";
 
 /// Apps winget has an outdated copy of (its hash does not match the newer file of the maker): (winget id, the address of
 /// the newest at the maker, the name its signature must have, switches beside the quiet ones – those of its manifest). Checked 2026-11-28: MSI Center 2.0.76 at MSI, 2.0.72 in
 /// winget.
-pub const DIRECT: &[(&str, &str, &str, Option<&str>)] =
-    &[("MSI.MSICenter", "https://download-2.msi.com/uti_exe/desktop/MSI-Center.zip", "MICRO-STAR INTERNATIONAL", Some("/MERGETASKS=!runcode"))];
+pub const DIRECT: &[(&str, &str, &str, Option<&str>)] = &[(
+    "MSI.MSICenter",
+    "https://download-2.msi.com/uti_exe/desktop/MSI-Center.zip",
+    "MICRO-STAR INTERNATIONAL",
+    Some("/MERGETASKS=!runcode"),
+)];
 
 /// The apps of the makers of PCs, notebooks and motherboards, and of mice, keyboards and headsets: (winget id, name,
 /// detail, the PowerShell condition of the hardware it is for). Each is installed only on a PC with that hardware: the
@@ -71,19 +174,97 @@ pub const DIRECT: &[(&str, &str, &str, Option<&str>)] =
 /// only to a signed-in device; Razer Synapse has an installer of its own with no quiet switches; GIGABYTE Control Center
 /// is not in winget and gigabyte.com refuses programs (checked 2026-11-28). MSI Center comes from MSI ([`DIRECT`]).
 pub const VENDOR: &[(&str, &str, &str, &str)] = &[
-    ("MSI.MSICenter", "MSI Center", "MSI notebooks and motherboards (straight from MSI – winget's copy is outdated)", "$maker -match 'Micro-Star|\\bMSI\\b'"),
-    ("HP.SupportAssistant", "HP Support Assistant", "HP notebooks and PCs", "$maker -match '\\bHP\\b|Hewlett'"),
-    ("Lenovo.SystemUpdate", "Lenovo System Update", "Lenovo notebooks and PCs: drivers and BIOS (Vantage is Store-only)", "$maker -match 'Lenovo'"),
-    ("Dell.CommandUpdate", "Dell Command | Update", "Dell notebooks and PCs: drivers and BIOS (SupportAssist is Store-only)", "$maker -match 'Dell'"),
-    ("Asus.ArmouryCrate", "ASUS Armoury Crate", "ASUS notebooks and motherboards – it downloads its parts, so the PC needs the internet (a cable) while Windows sets itself up", "$maker -match 'ASUS'"),
-    ("Logitech.GHUB", "Logitech G HUB", "Logitech G mice, keyboards and headsets – it downloads its parts, so the PC needs the internet (a cable) while Windows sets itself up", "$usb -match 'VID_046D'"),
-    ("Corsair.iCUE.5", "Corsair iCUE 5", "Corsair mice, keyboards, headsets and RGB – it downloads its parts, so the PC needs the internet (a cable) while Windows sets itself up", "$usb -match 'VID_1B1C'"),
-    ("SteelSeries.GG", "SteelSeries GG", "SteelSeries mice, keyboards and headsets", "$usb -match 'VID_1038'"),
+    (
+        "MSI.MSICenter",
+        "MSI Center",
+        "MSI notebooks and motherboards (straight from MSI – winget's copy is outdated)",
+        "$maker -match 'Micro-Star|\\bMSI\\b'",
+    ),
+    (
+        "HP.SupportAssistant",
+        "HP Support Assistant",
+        "HP notebooks and PCs",
+        "$maker -match '\\bHP\\b|Hewlett'",
+    ),
+    (
+        "Lenovo.SystemUpdate",
+        "Lenovo System Update",
+        "Lenovo notebooks and PCs: drivers and BIOS (Vantage is Store-only)",
+        "$maker -match 'Lenovo'",
+    ),
+    (
+        "Dell.CommandUpdate",
+        "Dell Command | Update",
+        "Dell notebooks and PCs: drivers and BIOS (SupportAssist is Store-only)",
+        "$maker -match 'Dell'",
+    ),
+    (
+        "Asus.ArmouryCrate",
+        "ASUS Armoury Crate",
+        "ASUS notebooks and motherboards – it downloads its parts, so the PC needs the internet (a cable) while Windows sets itself up",
+        "$maker -match 'ASUS'",
+    ),
+    (
+        "Logitech.GHUB",
+        "Logitech G HUB",
+        "Logitech G mice, keyboards and headsets – it downloads its parts, so the PC needs the internet (a cable) while Windows sets itself up",
+        "$usb -match 'VID_046D'",
+    ),
+    (
+        "Corsair.iCUE.5",
+        "Corsair iCUE 5",
+        "Corsair mice, keyboards, headsets and RGB – it downloads its parts, so the PC needs the internet (a cable) while Windows sets itself up",
+        "$usb -match 'VID_1B1C'",
+    ),
+    (
+        "SteelSeries.GG",
+        "SteelSeries GG",
+        "SteelSeries mice, keyboards and headsets",
+        "$usb -match 'VID_1038'",
+    ),
+    (
+        "Logitech.OptionsPlus",
+        "Logi Options+",
+        "Logitech office mice and keyboards (MX, Ergo…)",
+        "$usb -match 'VID_046D'",
+    ),
+    (
+        "Microsoft.MouseandKeyboardCenter",
+        "Microsoft Mouse and Keyboard Center",
+        "Microsoft mice and keyboards",
+        "$usb -match 'VID_045E'",
+    ),
+    (
+        "TurtleBeach.ROCCATSwarm",
+        "ROCCAT Swarm",
+        "ROCCAT mice and keyboards",
+        "$usb -match 'VID_1E7D'",
+    ),
+    (
+        "Elgato.StreamDeck",
+        "Elgato Stream Deck",
+        "Stream Deck panels",
+        "$usb -match 'VID_0FD9'",
+    ),
+    (
+        "NZXT.CAM",
+        "NZXT CAM",
+        "NZXT coolers, fans and RGB",
+        "$usb -match 'VID_1E71'",
+    ),
 ];
+
+/// An app of [`VENDOR`] for a plugged-in device (mouse, keyboard, headset…), not for the PC or its board.
+pub fn for_device(condition: &str) -> bool {
+    condition.starts_with("$usb")
+}
 
 /// The hardware condition of an app of [`VENDOR`] (None for the others).
 pub fn hardware_check(id: &str) -> Option<&'static str> {
-    VENDOR.iter().find(|v| v.0.eq_ignore_ascii_case(id)).map(|v| v.3)
+    VENDOR
+        .iter()
+        .find(|v| v.0.eq_ignore_ascii_case(id))
+        .map(|v| v.3)
 }
 
 /// The winget package behind the Intel choice.
@@ -185,7 +366,10 @@ fn read_manifest(yaml: &str) -> Manifest {
 
 /// The type of an installer from a folder, by its content.
 fn type_of_file(file: &Path) -> Option<Type> {
-    let ext = file.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let ext = file
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
     if ext == "msi" {
         return Some(Type::Msi);
     }
@@ -216,13 +400,23 @@ fn install_line(title: &str, rel: &str, t: Type, quiet: &str, custom: Option<&st
         Some(c) => format!("{quiet} {c}"),
         None => quiet.to_string(),
     };
-    format!("Install {} {} {} {}", q(title), q(rel), q(&args), q(if t == Type::Msi { "msi" } else { "exe" }))
+    format!(
+        "Install {} {} {} {}",
+        q(title),
+        q(rel),
+        q(&args),
+        q(if t == Type::Msi { "msi" } else { "exe" })
+    )
 }
 
 /// The processors tried for an image, best first: Windows on Arm runs x64 and x86 apps too, x64 Windows x86 ones;
 /// then "neutral" (a zip of ASUS…) and, last, none named (some manifests are found only so – HP Support Assistant).
 fn archs(arch: &str) -> &'static [&'static str] {
-    if arch == "arm64" { &["arm64", "x64", "x86", "neutral", ""] } else { &["x64", "x86", "neutral", ""] }
+    if arch == "arm64" {
+        &["arm64", "x64", "x86", "neutral", ""]
+    } else {
+        &["x64", "x86", "neutral", ""]
+    }
 }
 
 /// winget download into an empty `dir` for that processor (for all users, or any scope).
@@ -253,7 +447,13 @@ fn winget_download(id: &str, arch: &str, machine: bool, dir: &Path) -> Result<()
     if o.code == 0 {
         return Ok(());
     }
-    let last = o.text.lines().map(str::trim).rfind(|l| !l.is_empty() && !l.chars().all(|c| "-\\|/█▒ ".contains(c))).unwrap_or("").to_string();
+    let last = o
+        .text
+        .lines()
+        .map(str::trim)
+        .rfind(|l| !l.is_empty() && !l.chars().all(|c| "-\\|/█▒ ".contains(c)))
+        .unwrap_or("")
+        .to_string();
     Err(format!("{id}: winget download – {last}"))
 }
 
@@ -264,7 +464,10 @@ fn files_in(dir: &Path, exts: &[&str]) -> Vec<PathBuf> {
         let p = e.path();
         if p.is_dir() {
             out.extend(files_in(&p, exts));
-        } else if p.extension().is_some_and(|x| exts.iter().any(|e| x.eq_ignore_ascii_case(e))) {
+        } else if p
+            .extension()
+            .is_some_and(|x| exts.iter().any(|e| x.eq_ignore_ascii_case(e)))
+        {
             out.push(p);
         }
     }
@@ -292,7 +495,10 @@ fn winget_app(id: &str, arch: &str, dir: &Path, rel: &str, p: &mut Prepared) -> 
 /// The package downloaded into `dir`: a line of the script, or an app package to provision.
 fn winget_take(id: &str, dir: &Path, rel: &str, p: &mut Prepared) -> Result<(), String> {
     // its own manifest (next to it, not one of its Dependencies)
-    let yaml = files_in(dir, &["yaml"]).into_iter().find(|y| y.parent() == Some(dir)).ok_or_else(|| format!("{id}: winget gave no manifest"))?;
+    let yaml = files_in(dir, &["yaml"])
+        .into_iter()
+        .find(|y| y.parent() == Some(dir))
+        .ok_or_else(|| format!("{id}: winget gave no manifest"))?;
     let m = read_manifest(&std::fs::read_to_string(&yaml).unwrap_or_default());
     let (silent, custom) = (m.silent.clone(), m.custom.clone());
     let mut kind_name = m.kind.clone().unwrap_or_default();
@@ -302,10 +508,24 @@ fn winget_take(id: &str, dir: &Path, rel: &str, p: &mut Prepared) -> Result<(), 
         let (Some(nk), Some(nf)) = (m.nested_kind.clone(), m.nested_file.clone()) else {
             return Err(format!("{id}: its zip names no installer inside"));
         };
-        let zip = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).find(|f| f.extension().is_some_and(|x| x.eq_ignore_ascii_case("zip"))).ok_or_else(|| format!("{id}: winget gave no zip"))?;
+        let zip = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .find(|f| f.extension().is_some_and(|x| x.eq_ignore_ascii_case("zip")))
+            .ok_or_else(|| format!("{id}: winget gave no zip"))?;
         let into = dir.join("x");
         std::fs::create_dir_all(&into).map_err(|e| e.to_string())?;
-        let o = sys::exec("tar.exe", &["-xf", &zip.display().to_string(), "-C", &into.display().to_string()])?;
+        let o = sys::exec(
+            "tar.exe",
+            &[
+                "-xf",
+                &zip.display().to_string(),
+                "-C",
+                &into.display().to_string(),
+            ],
+        )?;
         let _ = std::fs::remove_file(&zip);
         if o.code != 0 || !into.join(&nf).is_file() {
             return Err(format!("{id}: its zip could not be unpacked"));
@@ -313,17 +533,27 @@ fn winget_take(id: &str, dir: &Path, rel: &str, p: &mut Prepared) -> Result<(), 
         kind_name = nk;
         nested = Some(format!(r"x\{}", nf.replace('/', "\\")));
     }
-    let t = type_of(&kind_name).ok_or_else(|| format!("{id}: its installer ({kind_name}) cannot be installed from the image – leave it out"))?;
+    let t = type_of(&kind_name).ok_or_else(|| {
+        format!(
+            "{id}: its installer ({kind_name}) cannot be installed from the image – leave it out"
+        )
+    })?;
     let name = if id.eq_ignore_ascii_case(INTEL_DSA) {
         "Intel Driver & Support Assistant"
     } else if let Some(v) = VENDOR.iter().find(|v| v.0.eq_ignore_ascii_case(id)) {
         v.1
     } else {
-        POPULAR.iter().find(|(i, _)| i.eq_ignore_ascii_case(id)).map_or(id, |(_, n)| n)
+        POPULAR
+            .iter()
+            .find(|(i, _, _)| i.eq_ignore_ascii_case(id))
+            .map_or(id, |(_, n, _)| n)
     };
     if t == Type::Appx {
         let mut pkgs = files_in(dir, &["msix", "msixbundle", "appx", "appxbundle"]);
-        let main = pkgs.iter().position(|f| f.parent() == Some(dir)).ok_or_else(|| format!("{id}: winget gave no app package"))?;
+        let main = pkgs
+            .iter()
+            .position(|f| f.parent() == Some(dir))
+            .ok_or_else(|| format!("{id}: winget gave no app package"))?;
         let main = pkgs.remove(main);
         p.appx.push((main, pkgs));
         p.names.push(name.to_string());
@@ -336,13 +566,26 @@ fn winget_take(id: &str, dir: &Path, rel: &str, p: &mut Prepared) -> Result<(), 
             .flatten()
             .flatten()
             .map(|e| e.path())
-            .find(|f| f.is_file() && f.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe") || x.eq_ignore_ascii_case("msi")))
+            .find(|f| {
+                f.is_file()
+                    && f.extension().is_some_and(|x| {
+                        x.eq_ignore_ascii_case("exe") || x.eq_ignore_ascii_case("msi")
+                    })
+            })
             .and_then(|f| f.file_name().map(|n| n.to_string_lossy().into_owned()))
             .ok_or_else(|| format!("{id}: winget gave no installer"))?,
     };
-    let quiet = silent.or_else(|| default_quiet(t).map(str::to_string)).ok_or_else(|| format!("{id}: its installer has no quiet switches – leave it out"))?;
+    let quiet = silent
+        .or_else(|| default_quiet(t).map(str::to_string))
+        .ok_or_else(|| format!("{id}: its installer has no quiet switches – leave it out"))?;
     let _ = std::fs::remove_file(&yaml);
-    let line = install_line(name, &format!(r"{rel}\{fname}"), t, &quiet, custom.as_deref());
+    let line = install_line(
+        name,
+        &format!(r"{rel}\{fname}"),
+        t,
+        &quiet,
+        custom.as_deref(),
+    );
     // made for some hardware only (a maker, a board, a mouse…): installed only on a PC that has it
     p.lines.push(match hardware_check(id) {
         Some(check) => format!("if ({check}) {{ {line} }}"),
@@ -360,7 +603,9 @@ fn nvidia_url() -> Result<String, String> {
         None,
     )?;
     let v: serde_json::Value = serde_json::from_str(&t).map_err(|e| format!("NVIDIA: {e}"))?;
-    let url = v["IDS"][0]["downloadInfo"]["DownloadURL"].as_str().unwrap_or("");
+    let url = v["IDS"][0]["downloadInfo"]["DownloadURL"]
+        .as_str()
+        .unwrap_or("");
     if url.starts_with("https://") && url.to_lowercase().ends_with(".exe") {
         Ok(url.to_string())
     } else {
@@ -394,7 +639,9 @@ fn cell_text(cell: &str) -> String {
 fn newest_driver(page: &str, title: &str) -> Option<(String, String)> {
     let mut rows: Vec<(String, String, String)> = Vec::new();
     for part in page.split("<tr id=\"").skip(1) {
-        let (Some(id), Some(rest)) = (part.get(..36), part.get(36..)) else { continue };
+        let (Some(id), Some(rest)) = (part.get(..36), part.get(36..)) else {
+            continue;
+        };
         if !rest.starts_with("_R") || !id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
             continue;
         }
@@ -407,9 +654,14 @@ fn newest_driver(page: &str, title: &str) -> Option<(String, String)> {
         let bytes = cells[6].rsplit(' ').next().unwrap_or("").to_string();
         rows.push((id.to_string(), cells[5].clone(), bytes));
     }
-    let key = |v: &str| v.split('.').map(|n| n.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>();
+    let key = |v: &str| {
+        v.split('.')
+            .map(|n| n.parse::<u32>().unwrap_or(0))
+            .collect::<Vec<_>>()
+    };
     let newest = rows.iter().map(|r| key(&r.1)).max()?;
-    let of_it: Vec<&(String, String, String)> = rows.iter().filter(|r| key(&r.1) == newest).collect();
+    let of_it: Vec<&(String, String, String)> =
+        rows.iter().filter(|r| key(&r.1) == newest).collect();
     let copies = |r: &&(String, String, String)| of_it.iter().filter(|o| o.2 == r.2).count();
     let most = of_it.iter().map(copies).max()?;
     let common = of_it.iter().find(|r| copies(r) == most)?;
@@ -418,23 +670,31 @@ fn newest_driver(page: &str, title: &str) -> Option<(String, String)> {
 
 /// The address of the file of an update of the Update Catalog (its download dialog).
 fn catalog_file(update: &str) -> Result<String, String> {
-    let body = format!("updateIDs=[{{\"size\":0,\"languages\":\"\",\"uidInfo\":\"{update}\",\"updateID\":\"{update}\"}}]");
-    let o = sys::exec("curl.exe", &[
-        "-sSL",
-        "--fail",
-        "--retry",
-        "2",
-        "-A",
-        sys::USER_AGENT,
-        "--data-urlencode",
-        &body,
-        "https://www.catalog.update.microsoft.com/DownloadDialog.aspx",
-    ])?;
+    let body = format!(
+        "updateIDs=[{{\"size\":0,\"languages\":\"\",\"uidInfo\":\"{update}\",\"updateID\":\"{update}\"}}]"
+    );
+    let o = sys::exec(
+        "curl.exe",
+        &[
+            "-sSL",
+            "--fail",
+            "--retry",
+            "2",
+            "-A",
+            sys::USER_AGENT,
+            "--data-urlencode",
+            &body,
+            "https://www.catalog.update.microsoft.com/DownloadDialog.aspx",
+        ],
+    )?;
     o.text
         .split(".url = '")
         .skip(1)
         .filter_map(|s| s.split('\'').next())
-        .find(|u| u.starts_with("https://catalog.s.download.windowsupdate.com/") && u.to_lowercase().ends_with(".cab"))
+        .find(|u| {
+            u.starts_with("https://catalog.s.download.windowsupdate.com/")
+                && u.to_lowercase().ends_with(".cab")
+        })
         .map(str::to_string)
         .ok_or_else(|| "Update Catalog: the download link was not found".into())
 }
@@ -443,26 +703,47 @@ fn catalog_file(update: &str) -> Result<String, String> {
 /// SHA-1 in the name of its file and by Microsoft's signature. Returns its version.
 fn intel_gpu(dir: &Path) -> Result<String, String> {
     let page = sys::fetch(INTEL_GPU_SEARCH, None)?;
-    let (update, version) = newest_driver(&page, INTEL_GPU_TITLE).ok_or("Intel: no graphics driver found in Microsoft's Update Catalog")?;
+    let (update, version) = newest_driver(&page, INTEL_GPU_TITLE)
+        .ok_or("Intel: no graphics driver found in Microsoft's Update Catalog")?;
     let url = catalog_file(&update)?;
     let name = url.rsplit('/').next().unwrap_or("intel.cab").to_string();
     // the names of the catalog: <guid>_<SHA-1 of the file>.cab
-    let want = name.trim_end_matches(".cab").rsplit('_').next().unwrap_or("").to_lowercase();
+    let want = name
+        .trim_end_matches(".cab")
+        .rsplit('_')
+        .next()
+        .unwrap_or("")
+        .to_lowercase();
     let _ = std::fs::remove_dir_all(dir);
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let cab = dir.join(&name);
     sys::download_raw(&url, &cab, None)?;
     let checked = (|| {
         if want.len() == 40 && sys::sha1_of(&cab)? != want {
-            return Err("Intel: the driver from the Update Catalog is damaged (its SHA-1 does not match)".to_string());
+            return Err(
+                "Intel: the driver from the Update Catalog is damaged (its SHA-1 does not match)"
+                    .to_string(),
+            );
         }
         let (status, signer) = sys::signature(&cab)?;
         if status != "Valid" || !signer.contains("Microsoft") {
-            return Err(format!("Intel: the driver has no valid signature of Microsoft ({status})"));
+            return Err(format!(
+                "Intel: the driver has no valid signature of Microsoft ({status})"
+            ));
         }
-        let o = sys::exec("expand.exe", &[&cab.display().to_string(), "-F:*", &dir.display().to_string()])?;
+        let o = sys::exec(
+            "expand.exe",
+            &[
+                &cab.display().to_string(),
+                "-F:*",
+                &dir.display().to_string(),
+            ],
+        )?;
         if o.code != 0 || files_in(dir, &["inf"]).is_empty() {
-            return Err(format!("Intel: the driver could not be unpacked ({})", o.text.trim()));
+            return Err(format!(
+                "Intel: the driver could not be unpacked ({})",
+                o.text.trim()
+            ));
         }
         Ok(())
     })();
@@ -476,28 +757,61 @@ fn intel_gpu(dir: &Path) -> Result<String, String> {
 
 /// An app of [`DIRECT`] downloaded from its maker into `dir` and turned into a line of the script: the installer (in a
 /// zip or not) must be Inno Setup / NSIS / WiX / MSI and signed by its maker.
-fn direct_app(id: &str, (url, signer, custom): (&str, &str, Option<&str>), dir: &Path, rel: &str, p: &mut Prepared) -> Result<(), String> {
+fn direct_app(
+    id: &str,
+    (url, signer, custom): (&str, &str, Option<&str>),
+    dir: &Path,
+    rel: &str,
+    p: &mut Prepared,
+) -> Result<(), String> {
     let _ = std::fs::remove_dir_all(dir);
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let name = url.rsplit('/').next().unwrap_or("download").to_string();
     let file = dir.join(&name);
     sys::download_raw(url, &file, None)?;
     if name.to_lowercase().ends_with(".zip") {
-        let o = sys::exec("tar.exe", &["-xf", &file.display().to_string(), "-C", &dir.display().to_string()])?;
+        let o = sys::exec(
+            "tar.exe",
+            &[
+                "-xf",
+                &file.display().to_string(),
+                "-C",
+                &dir.display().to_string(),
+            ],
+        )?;
         let _ = std::fs::remove_file(&file);
         if o.code != 0 {
             return Err(format!("{id}: its zip could not be unpacked"));
         }
     }
-    let installer = files_in(dir, &["exe", "msi"]).into_iter().next().ok_or_else(|| format!("{id}: the download has no installer"))?;
-    let t = type_of_file(&installer).ok_or_else(|| format!("{id}: its installer has no known quiet switches"))?;
+    let installer = files_in(dir, &["exe", "msi"])
+        .into_iter()
+        .next()
+        .ok_or_else(|| format!("{id}: the download has no installer"))?;
+    let t = type_of_file(&installer)
+        .ok_or_else(|| format!("{id}: its installer has no known quiet switches"))?;
     let (status, by) = sys::signature(&installer)?;
     if status != "Valid" || !by.to_uppercase().contains(signer) {
-        return Err(format!("{id}: the installer is not signed by {signer} ({status})"));
+        return Err(format!(
+            "{id}: the installer is not signed by {signer} ({status})"
+        ));
     }
-    let inside = installer.strip_prefix(dir).map_err(|e| e.to_string())?.display().to_string();
-    let title = VENDOR.iter().find(|v| v.0.eq_ignore_ascii_case(id)).map_or(id, |v| v.1);
-    let line = install_line(title, &format!(r"{rel}\{inside}"), t, default_quiet(t).unwrap_or(""), custom);
+    let inside = installer
+        .strip_prefix(dir)
+        .map_err(|e| e.to_string())?
+        .display()
+        .to_string();
+    let title = VENDOR
+        .iter()
+        .find(|v| v.0.eq_ignore_ascii_case(id))
+        .map_or(id, |v| v.1);
+    let line = install_line(
+        title,
+        &format!(r"{rel}\{inside}"),
+        t,
+        default_quiet(t).unwrap_or(""),
+        custom,
+    );
     p.lines.push(match hardware_check(id) {
         Some(check) => format!("if ({check}) {{ {line} }}"),
         None => line,
@@ -508,25 +822,56 @@ fn direct_app(id: &str, (url, signer, custom): (&str, &str, Option<&str>), dir: 
 
 /// Downloads a driver into `dir` (signature checked by `sys::download`); returns its file name.
 fn driver_file(url: &str, dir: &Path, referer: Option<&str>) -> Result<String, String> {
-    let name = url.rsplit('/').next().unwrap_or("driver.exe").split('?').next().unwrap_or("driver.exe").to_string();
+    let name = url
+        .rsplit('/')
+        .next()
+        .unwrap_or("driver.exe")
+        .split('?')
+        .next()
+        .unwrap_or("driver.exe")
+        .to_string();
     sys::download(url, &dir.join(&name), referer)?;
     Ok(name)
 }
 
 /// Downloads everything chosen into `w\HeMiMizer-apps` for an image of `arch` ("x64" / "arm64"): the drivers first
 /// (they go first in the script too), then the apps of winget, then the installers of the folder.
-pub fn prepare(winget: &[String], drivers: &[String], installers: &[PathBuf], arch: &str, w: &Path, log: &dyn Fn(String)) -> Result<Prepared, String> {
+pub fn prepare(
+    winget: &[String],
+    drivers: &[String],
+    installers: &[PathBuf],
+    arch: &str,
+    w: &Path,
+    log: &dyn Fn(String),
+) -> Result<Prepared, String> {
     let dir = w.join(DIR);
     let _ = std::fs::remove_dir_all(&dir);
-    let mut p = Prepared { dir: dir.clone(), arch: arch.to_string(), ..Default::default() };
+    let mut p = Prepared {
+        dir: dir.clone(),
+        arch: arch.to_string(),
+        ..Default::default()
+    };
     let on = |id: &str| drivers.iter().any(|d| d == id);
     // the drivers of NVIDIA and AMD are for x64 PCs only
     if arch == "x64" {
         if on("amd-chipset") {
             log("Downloading the AMD chipset driver".into());
             let d = dir.join("amd-chipset");
-            let f = driver_file(&crate::drivers::url_chipset()?, &d, Some("https://www.amd.com/"))?;
-            p.lines.push(format!("if ((Get-CimInstance Win32_Processor).Name -match 'AMD') {{ {} }}", install_line("AMD chipset driver", &format!(r"amd-chipset\{f}"), Type::Nullsoft, "/S", None)));
+            let f = driver_file(
+                &crate::drivers::url_chipset()?,
+                &d,
+                Some("https://www.amd.com/"),
+            )?;
+            p.lines.push(format!(
+                "if ((Get-CimInstance Win32_Processor).Name -match 'AMD') {{ {} }}",
+                install_line(
+                    "AMD chipset driver",
+                    &format!(r"amd-chipset\{f}"),
+                    Type::Nullsoft,
+                    "/S",
+                    None
+                )
+            ));
             p.names.push("AMD chipset driver".into());
         }
         if on("nvidia") {
@@ -539,7 +884,11 @@ pub fn prepare(winget: &[String], drivers: &[String], installers: &[PathBuf], ar
         if on("amd-gpu") {
             log("Downloading the AMD Radeon driver (about 900 MB)".into());
             let d = dir.join("amd-gpu");
-            let f = driver_file(&crate::drivers::url_gpu()?, &d, Some("https://www.amd.com/"))?;
+            let f = driver_file(
+                &crate::drivers::url_gpu()?,
+                &d,
+                Some("https://www.amd.com/"),
+            )?;
             p.lines.push(format!("if ($gpu -match 'VEN_1002|Radeon') {{ Unpacked 'AMD Radeon driver' {} 'Setup.exe' '-INSTALL' }}", q(&format!(r"amd-gpu\{f}"))));
             p.names.push("AMD Radeon driver".into());
         }
@@ -558,19 +907,32 @@ pub fn prepare(winget: &[String], drivers: &[String], installers: &[PathBuf], ar
     }
     for (k, id) in ids.iter().enumerate() {
         crate::iso::go_on()?;
-        log(format!("Downloading the apps – {id} ({} of {})", k + 1, ids.len()));
+        log(format!(
+            "Downloading the apps – {id} ({} of {})",
+            k + 1,
+            ids.len()
+        ));
         let rel = format!("w{}", k + 1);
         match DIRECT.iter().find(|d| d.0.eq_ignore_ascii_case(id)) {
-            Some((_, url, signer, custom)) => direct_app(id, (url, signer, *custom), &dir.join(&rel), &rel, &mut p)?,
+            Some((_, url, signer, custom)) => {
+                direct_app(id, (url, signer, *custom), &dir.join(&rel), &rel, &mut p)?
+            }
             None => winget_app(id, arch, &dir.join(&rel), &rel, &mut p)?,
         }
     }
     // the installers of the folder: all checked before anything is copied
     let mut bad = Vec::new();
-    let typed: Vec<(PathBuf, Option<Type>)> = installers.iter().map(|f| (f.clone(), type_of_file(f))).collect();
+    let typed: Vec<(PathBuf, Option<Type>)> = installers
+        .iter()
+        .map(|f| (f.clone(), type_of_file(f)))
+        .collect();
     for (f, t) in &typed {
         if t.is_none() {
-            bad.push(f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+            bad.push(
+                f.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            );
         }
     }
     if !bad.is_empty() {
@@ -582,13 +944,25 @@ pub fn prepare(winget: &[String], drivers: &[String], installers: &[PathBuf], ar
     for (k, (f, t)) in typed.iter().enumerate() {
         let t = t.unwrap_or(Type::Msi);
         let rel = format!("u{}", k + 1);
-        let fname = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let fname = f
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
         log(format!("Adding {fname}"));
         let d = dir.join(&rel);
         std::fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
         std::fs::copy(f, d.join(&fname)).map_err(|e| format!("{}: {e}", f.display()))?;
-        let title = f.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        p.lines.push(install_line(&title, &format!(r"{rel}\{fname}"), t, default_quiet(t).unwrap_or(""), None));
+        let title = f
+            .file_stem()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        p.lines.push(install_line(
+            &title,
+            &format!(r"{rel}\{fname}"),
+            t,
+            default_quiet(t).unwrap_or(""),
+            None,
+        ));
         p.names.push(title);
     }
     Ok(p)
@@ -652,7 +1026,10 @@ pub fn command(from: &str) -> String {
 
 /// The line of SetupComplete.cmd (added to one the image may already have).
 pub fn setup_complete_line() -> String {
-    format!("{}\r\n", command("SetupComplete").trim_start_matches("cmd.exe /c "))
+    format!(
+        "{}\r\n",
+        command("SetupComplete").trim_start_matches("cmd.exe /c ")
+    )
 }
 
 /// Windows\Panther\unattend.xml of the image: the script in the specialize pass (RunSynchronous, as SYSTEM, before the
@@ -683,7 +1060,10 @@ pub fn unattend(arch: &str) -> String {
 /// Copies a folder into another (both made as needed).
 pub fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
     std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
-    for e in std::fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))?.flatten() {
+    for e in std::fs::read_dir(from)
+        .map_err(|e| format!("{}: {e}", from.display()))?
+        .flatten()
+    {
         let (src, dst) = (e.path(), to.join(e.file_name()));
         if src.is_dir() {
             copy_dir(&src, &dst)?;
@@ -707,16 +1087,37 @@ mod tests {
         assert_eq!(m.custom, None);
         let y = "  NestedInstallerType: inno\n  NestedInstallerFiles:\n  - RelativeFilePath: MSI Center Installer.exe\n  InstallerType: zip\n    Custom: '/MERGETASKS=!runcode'\n";
         let m = read_manifest(y);
-        assert_eq!((m.kind.as_deref(), m.silent, m.custom.as_deref()), (Some("zip"), None, Some("/MERGETASKS=!runcode")));
-        assert_eq!((m.nested_kind.as_deref(), m.nested_file.as_deref()), (Some("inno"), Some("MSI Center Installer.exe")));
+        assert_eq!(
+            (m.kind.as_deref(), m.silent, m.custom.as_deref()),
+            (Some("zip"), None, Some("/MERGETASKS=!runcode"))
+        );
+        assert_eq!(
+            (m.nested_kind.as_deref(), m.nested_file.as_deref()),
+            (Some("inno"), Some("MSI Center Installer.exe"))
+        );
     }
 
     #[test]
     fn makes_the_script() {
         let mut p = Prepared::default();
-        p.lines.push(install_line("7-Zip", r"w1\7z.msi", Type::Msi, "/quiet /norestart", None));
-        assert_eq!(hardware_check("logitech.ghub"), Some("$usb -match 'VID_046D'"));
-        p.lines.push(install_line("Bob's app", r"u1\a.exe", Type::Inno, "/VERYSILENT", Some("/X")));
+        p.lines.push(install_line(
+            "7-Zip",
+            r"w1\7z.msi",
+            Type::Msi,
+            "/quiet /norestart",
+            None,
+        ));
+        assert_eq!(
+            hardware_check("logitech.ghub"),
+            Some("$usb -match 'VID_046D'")
+        );
+        p.lines.push(install_line(
+            "Bob's app",
+            r"u1\a.exe",
+            Type::Inno,
+            "/VERYSILENT",
+            Some("/X"),
+        ));
         let s = script(&p);
         assert!(s.contains("Install '7-Zip' 'w1\\7z.msi' '/quiet /norestart' 'msi'"));
         assert!(s.contains("Install 'Bob''s app' 'u1\\a.exe' '/VERYSILENT /X' 'exe'"));
@@ -733,16 +1134,46 @@ mod tests {
             )
         };
         let page = [
-            row("11111111-1111-1111-1111-111111111111", "32.0.101.8991", "780822766"),
-            row("22222222-2222-2222-2222-222222222222", "32.0.101.9033", "793216900"),
-            row("33333333-3333-3333-3333-333333333333", "32.0.101.9033", "793216802"),
-            row("44444444-4444-4444-4444-444444444444", "32.0.101.9033", "793216802"),
-            row("55555555-5555-5555-5555-555555555555", "32.0.101.10000", "1").replace("Intel Corporation", "Other"),
+            row(
+                "11111111-1111-1111-1111-111111111111",
+                "32.0.101.8991",
+                "780822766",
+            ),
+            row(
+                "22222222-2222-2222-2222-222222222222",
+                "32.0.101.9033",
+                "793216900",
+            ),
+            row(
+                "33333333-3333-3333-3333-333333333333",
+                "32.0.101.9033",
+                "793216802",
+            ),
+            row(
+                "44444444-4444-4444-4444-444444444444",
+                "32.0.101.9033",
+                "793216802",
+            ),
+            row(
+                "55555555-5555-5555-5555-555555555555",
+                "32.0.101.10000",
+                "1",
+            )
+            .replace("Intel Corporation", "Other"),
         ]
         .concat();
-        assert_eq!(newest_driver(&page, INTEL_GPU_TITLE), Some(("33333333-3333-3333-3333-333333333333".into(), "32.0.101.9033".into())));
+        assert_eq!(
+            newest_driver(&page, INTEL_GPU_TITLE),
+            Some((
+                "33333333-3333-3333-3333-333333333333".into(),
+                "32.0.101.9033".into()
+            ))
+        );
         assert_eq!(newest_driver("<html></html>", INTEL_GPU_TITLE), None);
-        assert_eq!(hardware_check("MSI.MSICenter"), Some("$maker -match 'Micro-Star|\\bMSI\\b'"));
+        assert_eq!(
+            hardware_check("MSI.MSICenter"),
+            Some("$maker -match 'Micro-Star|\\bMSI\\b'")
+        );
     }
 }
 
@@ -766,8 +1197,12 @@ mod live {
         ]
         .into_iter()
         .filter(|_| std::env::var("VENDOR_ONLY").is_err())
-        .chain(super::VENDOR.iter().map(|v| (v.0, "x64")).filter(|_| std::env::var("VENDOR_ONLY").is_ok()))
-        {
+        .chain(
+            super::VENDOR
+                .iter()
+                .map(|v| (v.0, "x64"))
+                .filter(|_| std::env::var("VENDOR_ONLY").is_ok()),
+        ) {
             let mut p = super::Prepared::default();
             let r = super::winget_app(id, arch, &w.join("x"), "x", &mut p);
             println!("{id} {arch}: {:?} {:?} appx {}", r, p.lines, p.appx.len());
@@ -782,7 +1217,10 @@ mod live {
     fn outside_winget_live() {
         let w = std::env::temp_dir().join("hemimizer-direct-test");
         let r = super::intel_gpu(&w.join("intel"));
-        println!("Intel graphics: {r:?}, {} .inf files", super::files_in(&w.join("intel"), &["inf"]).len());
+        println!(
+            "Intel graphics: {r:?}, {} .inf files",
+            super::files_in(&w.join("intel"), &["inf"]).len()
+        );
         assert!(r.is_ok());
         for (id, url, signer, custom) in super::DIRECT {
             let mut p = super::Prepared::default();
@@ -798,10 +1236,33 @@ mod live {
     #[ignore]
     fn sample_script() {
         let mut p = super::Prepared::default();
-        p.lines.push(super::install_line("Intel Driver & Support Assistant", r"w1\Intel® DSA.exe", super::Type::Burn, "/quiet /norestart", None));
+        p.lines.push(super::install_line(
+            "Intel Driver & Support Assistant",
+            r"w1\Intel® DSA.exe",
+            super::Type::Burn,
+            "/quiet /norestart",
+            None,
+        ));
         p.lines.push(format!("if ($gpu -match 'VEN_10DE|NVIDIA') {{ Unpacked 'NVIDIA driver' {} 'setup.exe' '-s -noreboot -noeula' }}", super::q(r"nvidia\621.40.exe")));
-        p.lines.push(format!("if ((Get-CimInstance Win32_Processor).Name -match 'AMD') {{ {} }}", super::install_line("AMD chipset driver", r"amd-chipset\a.exe", super::Type::Nullsoft, "/S", None)));
-        std::fs::write(std::env::temp_dir().join("hemimizer-sample.ps1"), format!("\u{feff}{}", super::script(&p))).unwrap();
-        std::fs::write(std::env::temp_dir().join("hemimizer-unattend.xml"), super::unattend("arm64")).unwrap();
+        p.lines.push(format!(
+            "if ((Get-CimInstance Win32_Processor).Name -match 'AMD') {{ {} }}",
+            super::install_line(
+                "AMD chipset driver",
+                r"amd-chipset\a.exe",
+                super::Type::Nullsoft,
+                "/S",
+                None
+            )
+        ));
+        std::fs::write(
+            std::env::temp_dir().join("hemimizer-sample.ps1"),
+            format!("\u{feff}{}", super::script(&p)),
+        )
+        .unwrap();
+        std::fs::write(
+            std::env::temp_dir().join("hemimizer-unattend.xml"),
+            super::unattend("arm64"),
+        )
+        .unwrap();
     }
 }

@@ -30,7 +30,12 @@ pub fn defaults() -> Vec<String> {
         .iter()
         .filter(|(_, on)| *on)
         .map(|(id, _)| id.to_string())
-        .chain(crate::tweaks::ALL.iter().filter(|t| t.recommended).map(|t| t.id.to_string()))
+        .chain(
+            crate::tweaks::ALL
+                .iter()
+                .filter(|t| t.recommended)
+                .map(|t| t.id.to_string()),
+        )
         .collect()
 }
 
@@ -40,5 +45,8 @@ pub fn runs(id: &str) -> bool {
         return true;
     }
     let plan = crate::plan::Plan::load().unwrap_or_default();
-    plan.windows.unwrap_or_else(defaults).iter().any(|w| w == id)
+    plan.windows
+        .unwrap_or_else(defaults)
+        .iter()
+        .any(|w| w == id)
 }

@@ -6,7 +6,11 @@ fn main() {
         return;
     }
     // the release always runs as administrator; a Debug build runs as the user (for `--check` and the look)
-    let level = if std::env::var("PROFILE").as_deref() == Ok("release") { "requireAdministrator" } else { "asInvoker" };
+    let level = if std::env::var("PROFILE").as_deref() == Ok("release") {
+        "requireAdministrator"
+    } else {
+        "asInvoker"
+    };
     let mut res = winresource::WindowsResource::new();
     res.set_icon("assets/HeMiMizer.ico")
         .set("FileDescription", "HeMiMizer")

@@ -100,10 +100,22 @@ fn encrypt_file(from: &Path, to: &Path, password: &str) -> Result<(), String> {
     let mut n = 0u32;
     loop {
         // the next chunk is read first: the current one is the last when nothing follows
-        let next_len = if len == CHUNK { fill(&mut r, &mut next).map_err(io)? } else { 0 };
+        let next_len = if len == CHUNK {
+            fill(&mut r, &mut next).map_err(io)?
+        } else {
+            0
+        };
         let last = next_len == 0;
         let aad = [last as u8];
-        let ct = cipher.encrypt(Nonce::from_slice(&nonce(&prefix, n)), Payload { msg: &cur[..len], aad: &aad }).map_err(|_| "encryption failed".to_string())?;
+        let ct = cipher
+            .encrypt(
+                Nonce::from_slice(&nonce(&prefix, n)),
+                Payload {
+                    msg: &cur[..len],
+                    aad: &aad,
+                },
+            )
+            .map_err(|_| "encryption failed".to_string())?;
         let head = ct.len() as u32 | if last { LAST } else { 0 };
         w.write_all(&head.to_le_bytes()).map_err(io)?;
         w.write_all(&ct).map_err(io)?;
@@ -121,7 +133,8 @@ fn decrypt_file(from: &Path, to: &Path, password: &str) -> Result<(), String> {
     let io = |e: std::io::Error| e.to_string();
     let mut r = std::io::BufReader::new(std::fs::File::open(from).map_err(io)?);
     let mut head = [0u8; 32];
-    r.read_exact(&mut head).map_err(|_| "Not a backup of HeMiMizer".to_string())?;
+    r.read_exact(&mut head)
+        .map_err(|_| "Not a backup of HeMiMizer".to_string())?;
     if &head[..4] != MAGIC {
         return Err("Not a backup of HeMiMizer".into());
     }
@@ -136,7 +149,8 @@ fn decrypt_file(from: &Path, to: &Path, password: &str) -> Result<(), String> {
     let mut n = 0u32;
     loop {
         let mut lb = [0u8; 4];
-        r.read_exact(&mut lb).map_err(|_| "The backup is incomplete".to_string())?;
+        r.read_exact(&mut lb)
+            .map_err(|_| "The backup is incomplete".to_string())?;
         let l = u32::from_le_bytes(lb);
         let last = l & LAST != 0;
         let size = (l & !LAST) as usize;
@@ -144,11 +158,24 @@ fn decrypt_file(from: &Path, to: &Path, password: &str) -> Result<(), String> {
             return Err("The backup is damaged".into());
         }
         let mut ct = vec![0u8; size];
-        r.read_exact(&mut ct).map_err(|_| "The backup is incomplete".to_string())?;
+        r.read_exact(&mut ct)
+            .map_err(|_| "The backup is incomplete".to_string())?;
         let aad = [last as u8];
-        let pt = cipher.decrypt(Nonce::from_slice(&nonce(&prefix, n)), Payload { msg: &ct, aad: &aad }).map_err(|_| {
-            if n == 0 { "Wrong password".to_string() } else { "The backup is damaged".to_string() }
-        })?;
+        let pt = cipher
+            .decrypt(
+                Nonce::from_slice(&nonce(&prefix, n)),
+                Payload {
+                    msg: &ct,
+                    aad: &aad,
+                },
+            )
+            .map_err(|_| {
+                if n == 0 {
+                    "Wrong password".to_string()
+                } else {
+                    "The backup is damaged".to_string()
+                }
+            })?;
         w.write_all(&pt).map_err(io)?;
         if last {
             break;
@@ -159,13 +186,20 @@ fn decrypt_file(from: &Path, to: &Path, password: &str) -> Result<(), String> {
 }
 
 fn system_tar() -> String {
-    format!(r"{}\System32\tar.exe", sys::env("SystemRoot", r"C:\Windows"))
+    format!(
+        r"{}\System32\tar.exe",
+        sys::env("SystemRoot", r"C:\Windows")
+    )
 }
 
 /// Encrypts the personal parts of the backup into sealed.hmz and removes them in the open.
 pub fn seal(password: &str, log: &dyn Fn(String)) -> Result<String, String> {
     let home = config::home();
-    let parts: Vec<&str> = PARTS.iter().copied().filter(|p| home.join(p).exists()).collect();
+    let parts: Vec<&str> = PARTS
+        .iter()
+        .copied()
+        .filter(|p| home.join(p).exists())
+        .collect();
     if parts.is_empty() {
         return Err("Nothing to encrypt".into());
     }
@@ -177,7 +211,11 @@ pub fn seal(password: &str, log: &dyn Fn(String)) -> Result<String, String> {
     let o = sys::exec(&system_tar(), &args)?;
     if o.code != 0 {
         let _ = std::fs::remove_file(&tar);
-        return Err(format!("tar {}: {}", o.code, o.text.trim().lines().last().unwrap_or("")));
+        return Err(format!(
+            "tar {}: {}",
+            o.code,
+            o.text.trim().lines().last().unwrap_or("")
+        ));
     }
     let sealed = sealed_file();
     let r = encrypt_file(&tar, &sealed, password);
@@ -199,7 +237,10 @@ pub fn seal(password: &str, log: &dyn Fn(String)) -> Result<String, String> {
         let _ = std::fs::remove_dir_all(home.join(p));
     }
     let size = std::fs::metadata(&sealed).map(|m| m.len()).unwrap_or(0);
-    Ok(format!("{SEALED} ({:.1} MB) – only with the password", size as f64 / 1e6))
+    Ok(format!(
+        "{SEALED} ({:.1} MB) – only with the password",
+        size as f64 / 1e6
+    ))
 }
 
 /// Opens a protected backup: its parts back into "HeMiMizer data" (sealed.hmz stays).
@@ -216,7 +257,11 @@ pub fn unseal(password: &str) -> Result<(), String> {
     let _ = std::fs::remove_file(&tar);
     match o {
         Ok(o) if o.code == 0 => Ok(()),
-        Ok(o) => Err(format!("tar {}: {}", o.code, o.text.trim().lines().last().unwrap_or(""))),
+        Ok(o) => Err(format!(
+            "tar {}: {}",
+            o.code,
+            o.text.trim().lines().last().unwrap_or("")
+        )),
         Err(e) => Err(e),
     }
 }
@@ -267,7 +312,10 @@ mod tests {
         for bad in [u32::MAX, 1, 0] {
             enc[20..24].copy_from_slice(&bad.to_le_bytes());
             std::fs::write(&b, &enc).unwrap();
-            assert_eq!(decrypt_file(&b, &c, "secret").unwrap_err(), "The backup is damaged");
+            assert_eq!(
+                decrypt_file(&b, &c, "secret").unwrap_err(),
+                "The backup is damaged"
+            );
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

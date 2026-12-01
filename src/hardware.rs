@@ -50,10 +50,17 @@ fn detect() -> Hardware {
     let lines: Vec<&str> = out.lines().map(str::trim).collect();
     let line = |i: usize| lines.get(i).copied().unwrap_or("");
     let (cpu_maker, cpu_name) = line(0).split_once('\t').unwrap_or((line(0), ""));
-    let gpus: Vec<&str> = line(1).split('|').map(str::trim).filter(|g| !g.is_empty() && !g.contains("Basic Display") && !g.contains("Virtual")).collect();
+    let gpus: Vec<&str> = line(1)
+        .split('|')
+        .map(str::trim)
+        .filter(|g| !g.is_empty() && !g.contains("Basic Display") && !g.contains("Virtual"))
+        .collect();
     let has = |s: &str, k: &str| s.to_lowercase().contains(k);
     // laptop: a portable chassis (8–14, 30–32) or a battery
-    let laptop = line(3).split(',').filter_map(|t| t.trim().parse::<u32>().ok()).any(|t| matches!(t, 8..=14 | 30..=32))
+    let laptop = line(3)
+        .split(',')
+        .filter_map(|t| t.trim().parse::<u32>().ok())
+        .any(|t| matches!(t, 8..=14 | 30..=32))
         || line(4).parse::<u32>().unwrap_or(0) > 0;
     let mut hw = Hardware {
         amd_cpu: has(cpu_maker, "amd"),
@@ -71,7 +78,11 @@ fn detect() -> Hardware {
         parts.push(cpu_name.trim().to_string());
     }
     parts.extend(gpus.iter().map(|g| g.to_string()));
-    parts.push(if hw.laptop { "laptop".into() } else { "desktop".into() });
+    parts.push(if hw.laptop {
+        "laptop".into()
+    } else {
+        "desktop".into()
+    });
     hw.summary = parts.join(" · ");
     hw
 }

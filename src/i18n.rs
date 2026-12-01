@@ -1,6 +1,5 @@
 //! Languages: HeMiMizer is shown in English only. The Czech texts stay next to the English ones in `tr`.
 
-
 /// False: HeMiMizer speaks English only (the user, 2026-11-15); the Czech texts stay in the code but are not shown.
 pub fn cz() -> bool {
     false
@@ -22,7 +21,13 @@ pub fn plural<'a>(n: usize, one: &'a str, few: &'a str, many: &'a str) -> &'a st
 
 /// A count with its noun in the language of the app: "1 folder", "3 folders" / "1 složka", "3 složky", "5 složek".
 pub fn count(n: usize, en: (&str, &str), cs: (&str, &str, &str)) -> String {
-    let word = if cz() { plural(n, cs.0, cs.1, cs.2) } else if n == 1 { en.0 } else { en.1 };
+    let word = if cz() {
+        plural(n, cs.0, cs.1, cs.2)
+    } else if n == 1 {
+        en.0
+    } else {
+        en.1
+    };
     format!("{n} {word}")
 }
 

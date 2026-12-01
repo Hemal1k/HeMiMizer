@@ -28,16 +28,27 @@ pub type Progress = (u64, u64, Option<Result<std::path::PathBuf, String>>);
 
 impl DlUi {
     pub fn new() -> DlUi {
-        let folder = crate::sys::known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Downloads).unwrap_or_else(crate::sys::profile);
-        DlUi { folder: folder.display().to_string(), ..Default::default() }
+        let folder = crate::sys::known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Downloads)
+            .unwrap_or_else(crate::sys::profile);
+        DlUi {
+            folder: folder.display().to_string(),
+            ..Default::default()
+        }
     }
 
     pub fn running(&self) -> bool {
-        self.state.lock().unwrap().as_ref().is_some_and(|s| s.2.is_none())
+        self.state
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|s| s.2.is_none())
     }
 
     pub fn ready(&self) -> bool {
-        !self.running() && !self.lang.is_empty() && std::path::Path::new(self.folder.trim()).is_dir() && matches!(*self.langs.lock().unwrap(), Some(Some(Ok(_))))
+        !self.running()
+            && !self.lang.is_empty()
+            && std::path::Path::new(self.folder.trim()).is_dir()
+            && matches!(*self.langs.lock().unwrap(), Some(Some(Ok(_))))
     }
 
     /// Windows and its processor chosen: the languages of that product from Microsoft, in the background (Windows 11
@@ -60,8 +71,12 @@ impl DlUi {
 
     /// The download, in the background.
     pub fn start(&mut self, ctx: &egui::Context) {
-        let Some(Some(Ok((session, langs)))) = self.langs.lock().unwrap().clone() else { return };
-        let Some(lang) = langs.iter().find(|l| l.sku == self.lang).cloned() else { return };
+        let Some(Some(Ok((session, langs)))) = self.langs.lock().unwrap().clone() else {
+            return;
+        };
+        let Some(lang) = langs.iter().find(|l| l.sku == self.lang).cloned() else {
+            return;
+        };
         let arch = self.arch.unwrap_or(Arch::X64);
         let folder = std::path::PathBuf::from(self.folder.trim());
         *self.state.lock().unwrap() = Some((0, 0, None));
@@ -76,7 +91,12 @@ impl DlUi {
                 msiso::download(&url, &dest, &progress).map(|()| dest)
             });
             crate::sys::log(&format!("download Windows: {r:?}"));
-            let (d, t) = state.lock().unwrap().as_ref().map(|s| (s.0, s.1)).unwrap_or((0, 0));
+            let (d, t) = state
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|s| (s.0, s.1))
+                .unwrap_or((0, 0));
             *state.lock().unwrap() = Some((d, t, Some(r)));
             ctx.request_repaint();
         });
@@ -93,7 +113,12 @@ impl HeMiMizerApp {
             match r {
                 None => {
                     let text = if *total > 0 {
-                        format!("Downloading – {:.1} of {:.1} GB ({}%)", *done as f64 / 1e9, *total as f64 / 1e9, done * 100 / (*total).max(1))
+                        format!(
+                            "Downloading – {:.1} of {:.1} GB ({}%)",
+                            *done as f64 / 1e9,
+                            *total as f64 / 1e9,
+                            done * 100 / (*total).max(1)
+                        )
                     } else {
                         "Getting the download link…".to_string()
                     };
@@ -104,27 +129,55 @@ impl HeMiMizerApp {
                         });
                         if *total > 0 {
                             ui.add_space(6.0);
-                            ui.add(egui::ProgressBar::new(*done as f32 / *total as f32).desired_height(6.0).fill(p.accent));
+                            ui.add(
+                                egui::ProgressBar::new(*done as f32 / *total as f32)
+                                    .desired_height(6.0)
+                                    .fill(p.accent),
+                            );
                         }
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("You can stop it and go on later from where it stopped.").size(12.0).color(p.text3));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if Btn::new("Stop").show(ui, &p).clicked() {
-                                    acts.push(Action::DlStop);
-                                }
-                            });
+                            ui.label(
+                                RichText::new(
+                                    "You can stop it and go on later from where it stopped.",
+                                )
+                                .size(12.0)
+                                .color(p.text3),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if Btn::new("Stop").show(ui, &p).clicked() {
+                                        acts.push(Action::DlStop);
+                                    }
+                                },
+                            );
                         });
                     });
                 }
                 Some(Ok(iso)) => {
-                    info_bar(ui, &p, Tone::Success, &format!("Downloaded: {}", iso.display()), None);
+                    info_bar(
+                        ui,
+                        &p,
+                        Tone::Success,
+                        &format!("Downloaded: {}", iso.display()),
+                        None,
+                    );
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        if Btn::new("Make a USB stick from it").icon(glyph::USB).accent().show(ui, &p).clicked() {
+                        if Btn::new("Make a USB stick from it")
+                            .icon(glyph::USB)
+                            .accent()
+                            .show(ui, &p)
+                            .clicked()
+                        {
                             acts.push(Action::DlToUsb(iso.display().to_string()));
                         }
-                        if Btn::new("Make a custom ISO from it").icon(glyph::DISC).show(ui, &p).clicked() {
+                        if Btn::new("Make a custom ISO from it")
+                            .icon(glyph::DISC)
+                            .show(ui, &p)
+                            .clicked()
+                        {
                             acts.push(Action::DlToIso(iso.display().to_string()));
                         }
                     });
@@ -133,7 +186,13 @@ impl HeMiMizerApp {
                     info_bar(ui, &p, Tone::Caution, e, None);
                 }
                 Some(Err(e)) => {
-                    info_bar(ui, &p, Tone::Critical, &format!("Not downloaded: {e}"), None);
+                    info_bar(
+                        ui,
+                        &p,
+                        Tone::Critical,
+                        &format!("Not downloaded: {e}"),
+                        None,
+                    );
                 }
             };
             ui.add_space(12.0);
@@ -152,26 +211,54 @@ impl HeMiMizerApp {
             let win10 = d.product == Some(Product::Windows10);
             type Choice = (&'static str, Product, Arch);
             let choices: [(&str, bool, [Choice; 2]); 2] = [
-                ("Windows 11", win11, [("x64", Product::Windows11, Arch::X64), ("Arm64", Product::Windows11Arm, Arch::Arm64)]),
-                ("Windows 10", win10, [("64-bit", Product::Windows10, Arch::X64), ("32-bit", Product::Windows10, Arch::X86)]),
+                (
+                    "Windows 11",
+                    win11,
+                    [
+                        ("x64", Product::Windows11, Arch::X64),
+                        ("Arm64", Product::Windows11Arm, Arch::Arm64),
+                    ],
+                ),
+                (
+                    "Windows 10",
+                    win10,
+                    [
+                        ("64-bit", Product::Windows10, Arch::X64),
+                        ("32-bit", Product::Windows10, Arch::X86),
+                    ],
+                ),
             ];
             for (name, on, archs) in choices {
                 ui.horizontal(|ui| {
-                    if ui.radio(on, RichText::new(name).size(13.5).color(p.text)).clicked() && !on {
+                    if ui
+                        .radio(on, RichText::new(name).size(13.5).color(p.text))
+                        .clicked()
+                        && !on
+                    {
                         let (_, prod, arch) = archs[0];
                         d.choose(prod, arch, &ctx);
                     }
                     if on {
                         ui.add_space(16.0);
                         for (label, prod, arch) in archs {
-                            if ui.radio(d.product == Some(prod) && d.arch == Some(arch), RichText::new(label).size(13.0).color(p.text2)).clicked() {
+                            if ui
+                                .radio(
+                                    d.product == Some(prod) && d.arch == Some(arch),
+                                    RichText::new(label).size(13.0).color(p.text2),
+                                )
+                                .clicked()
+                            {
                                 d.choose(prod, arch, &ctx);
                             }
                         }
                     }
                 });
             }
-            ui.label(RichText::new("The ISO straight from Microsoft.").size(11.5).color(p.text3));
+            ui.label(
+                RichText::new("The ISO straight from Microsoft.")
+                    .size(11.5)
+                    .color(p.text3),
+            );
         });
         ui.add_space(10.0);
         if d.product.is_some() {
@@ -181,7 +268,11 @@ impl HeMiMizerApp {
                 Some(None) | None => {
                     ui.horizontal(|ui| {
                         ui.add(egui::Spinner::new().size(14.0).color(p.accent_text));
-                        ui.label(RichText::new("Getting the languages…").size(13.0).color(p.text2));
+                        ui.label(
+                            RichText::new("Getting the languages…")
+                                .size(13.0)
+                                .color(p.text2),
+                        );
                     });
                 }
                 Some(Some(Err(e))) => {
