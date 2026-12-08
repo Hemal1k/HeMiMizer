@@ -31,7 +31,8 @@ DisableDirPage=yes
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 ; the first page asks: for me only (default, no administrator) or for all users (Program Files, asks for administrator)
-PrivilegesRequiredOverridesAllowed=dialog commandline
+PrivilegesRequiredOverridesAllowed=commandline
+UsePreviousPrivileges=no
 ; x64 only (the author's choice, 2026-11-18); Windows 11 on ARM runs it emulated
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -57,8 +58,6 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 Name: "cs"; MessagesFile: "compiler:Languages\Czech.isl"
 
 [CustomMessages]
-en.DeleteSettings=Delete the settings of HeMiMizer too (its look, updates and log)?%n%nKeep them to use them again when you install HeMiMizer later.
-cs.DeleteSettings=Smazat i nastavení HeMiMizeru (vzhled, aktualizace a log)?%n%nKdyž ho necháš, použije se znovu při další instalaci HeMiMizeru.
 
 [Files]
 Source: "{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
@@ -81,6 +80,10 @@ Filename: "{app}\HeMiMizer.exe"; Parameters: "--updated"; Flags: nowait shellexe
 ; what Windows itself keeps about the app (its name in menus)
 Root: HKCU; Subkey: "Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache"; ValueType: none; ValueName: "{app}\HeMiMizer.exe.FriendlyAppName"; Flags: uninsdeletevalue dontcreatekey
 Root: HKCU; Subkey: "Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache"; ValueType: none; ValueName: "{app}\HeMiMizer.exe.ApplicationCompany"; Flags: uninsdeletevalue dontcreatekey
+
+; one window for the whole setup and uninstall, as in all HeMi installers (OneWindow.iss)
+#define SettingsDir "{userappdata}\HeMi\HeMiMizer"
+#include "OneWindow.iss"
 
 [Code]
 // The installation goes to {autopf}\HeMi\HeMiMizer, as the other HeMi apps since 2026-11. A HeMiMizer running from the
@@ -165,8 +168,8 @@ begin
   if CurUninstallStep <> usPostUninstall then Exit;
   Dir := ExpandConstant('{userappdata}\HeMi\HeMiMizer');
   if not DirExists(Dir) then Exit;
-  if UninstallSilent then Exit;
-  if MsgBox(CustomMessage('DeleteSettings'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
+  // the check box on the first page of the uninstall window (a quiet uninstall keeps them)
+  if DeleteWanted then
   begin
     DelTree(Dir, True, True, True);
     RemoveDir(ExpandConstant('{userappdata}\HeMi'));
