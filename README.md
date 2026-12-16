@@ -2,8 +2,7 @@
 
 [![Latest release](https://img.shields.io/github/v/release/Hemal1k/HeMiMizer?label=release)](https://github.com/Hemal1k/HeMiMizer/releases/latest) [![Downloads](https://img.shields.io/github/downloads/Hemal1k/HeMiMizer/total)](https://github.com/Hemal1k/HeMiMizer/releases) [![License: MIT](https://img.shields.io/github/license/Hemal1k/HeMiMizer)](LICENSE) ![Windows 11](https://img.shields.io/badge/Windows-11-0078D4)
 
-Gets a freshly installed Windows ready: the **drivers** for your hardware, the **programs** you choose, the **settings** of your
-old PC and a **cleaner Windows** – in one go, after a short wizard.
+Sets up a freshly installed Windows in one go. Pick what you want in a short wizard – drivers, apps, the settings of your old PC, a cleaner system – and HeMiMizer does exactly that, nothing more.
 
 **[Download](https://github.com/Hemal1k/HeMiMizer/releases/latest)** · [Project page](https://hemal1k.github.io/hemimizer.html) · [Report a problem](https://github.com/Hemal1k/HeMiMizer/issues)
 
