@@ -5,13 +5,16 @@
 
 use crate::i18n::tr;
 use crate::steps::{self, Event, Step};
-use crate::theme::{self, Palette, glyph};
-use crate::widgets::{Btn, Tone, card, info_bar, row_layout, section, two_lines};
+use crate::theme::{self, Color32, Palette, glyph};
+use crate::ui::{self, Btn, Tone, card, info_bar, row, section, text, two_lines};
 use crate::{config, downloads, drivers, programs, sys};
-use eframe::egui::{
-    self, Align, Color32, CornerRadius, Id, Layout, Margin, RichText, Stroke, pos2, vec2,
-};
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -24,6 +27,27 @@ mod usb_page;
 
 const REPO: &str = "https://github.com/Hemal1k/HeMiMizer";
 const RESTART_DELAY: u64 = 20;
+
+/// Something in the background changed (the steps, the backup, a download, the own update): the window looks again at
+/// once instead of at its next quiet look.
+pub static DIRTY: AtomicBool = AtomicBool::new(false);
+
+/// For the threads: wakes the window.
+pub fn wake() {
+    DIRTY.store(true, Ordering::Relaxed);
+}
+
+actions!(hemimizer, [Escape, Confirm, ListUp, ListDown]);
+
+/// The keys of the window: Esc closes a menu, a list or Settings; Enter and the arrows in an open list.
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("escape", Escape, None),
+        KeyBinding::new("enter", Confirm, Some("HeMiMizerList")),
+        KeyBinding::new("up", ListUp, Some("HeMiMizerList")),
+        KeyBinding::new("down", ListDown, Some("HeMiMizerList")),
+    ]);
+}
 
 /// How HeMiMizer was started.
 #[derive(Clone, Copy, PartialEq)]
@@ -74,6 +98,7 @@ enum Dialog {
     Reboot,
 }
 
+#[derive(Clone)]
 enum Action {
     Go(Phase),
     /// the wizard from the first page: true = before a backup, false = on the new PC
@@ -156,10 +181,24 @@ enum Action {
     PickOc(usize),
     RetryDownloads,
     ContinueDownloads,
+    /// a combo box opened or closed (its id); None closes the open one
+    Dropdown(Option<&'static str>),
+    /// a box of the shortcuts of a program: 0 desktop, 1 Start, 2 taskbar, 3 with Windows
+    Shortcut(u8, &'static str, bool),
+    /// the dialog answered (Restart: true)
+    DialogChoice(bool),
+    /// Download Windows: the product and the processor, the language
+    DlChoose(crate::msiso::Product, crate::msiso::Arch),
+    DlLang(String),
+    /// a change of the state of a page (a box ticked on the pages of the tools)
+    Edit(Rc<dyn Fn(&mut HeMiMizerApp)>),
 }
 
 /// A job in the background: None = not asked, Some(None) = running, Some(Some(result)) = done.
 type Job<T> = std::sync::Arc<std::sync::Mutex<Option<Option<Result<T, String>>>>>;
+
+/// What a choice in a combo box does (by the index chosen).
+type OnChoose = Rc<dyn Fn(usize) -> Action>;
 
 pub struct HeMiMizerApp {
     /// the page scrolls back to its top on the next frame (the state of the ISO being made is there)
@@ -189,8 +228,6 @@ pub struct HeMiMizerApp {
     source: theme::Source,
     theme_checked: Instant,
     hwnd: isize,
-    /// Mica of Windows 11 behind the window (transparent background)
-    mica: bool,
     /// The theme chosen in the settings.
     look: crate::look::Look,
     about: bool,
@@ -259,20 +296,33 @@ pub struct HeMiMizerApp {
     this_pc: Option<Vec<Option<bool>>>,
     /// the furthest page of the wizard reached (its steps on top go back to any of them)
     reached: usize,
+    // ---- the window (GPUI)
+    focus: FocusHandle,
+    /// the page (it scrolls)
+    scroll: ScrollHandle,
+    /// the text fields by their keys (made when first shown), and what they report
+    fields: HashMap<String, Entity<InputState>>,
+    subs: Vec<Subscription>,
+    /// the open menu of a text field
+    menu: Option<ui::PopupMenu>,
+    /// the open combo box: its id, the row reached by typing or the arrows, its items and what a choice does
+    dd_open: Option<&'static str>,
+    dd_lit: Option<usize>,
+    dd_items: Vec<String>,
+    dd_pick: Option<OnChoose>,
+    dd_scroll: ScrollHandle,
+    /// the window closes for good (asked once while something runs)
+    closing: bool,
 }
 
 impl HeMiMizerApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, mode: Mode) -> Self {
+    pub fn new(mode: Mode, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let look = crate::look::Look::load();
         let source = theme::read_source(look.theme);
         let p = theme::palette(&source);
-        theme::install_fonts(&cc.egui_ctx);
-        theme::apply(&cc.egui_ctx, &p);
-        let hwnd = match cc.window_handle().map(|h| h.as_raw()) {
-            Ok(RawWindowHandle::Win32(w)) => w.hwnd.get(),
-            _ => 0,
-        };
-        let mica = theme::style_window(hwnd, &p);
+        let hwnd = window_hwnd(window);
+        theme::style_window(hwnd, &p);
+        apply_component_theme(&p, cx);
         let steps = steps::all();
         let chosen: Vec<usize> = if mode == Mode::Resume {
             let ids = steps::pending_resume();
@@ -295,6 +345,33 @@ impl HeMiMizerApp {
         }
         let (btx, brx) = channel();
         let (tx, rx) = channel();
+        // the threads, the language and the theme: looked at often while something runs, else seldom
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                let Ok(fast) = this.update_in(cx, |app, window, cx| app.tick(window, cx)) else {
+                    break;
+                };
+                // a wake from a thread is seen within 40 ms while it works, within 250 ms otherwise
+                let steps = if fast { 2 } else { 6 };
+                for _ in 0..steps {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(40))
+                        .await;
+                    if DIRTY.load(Ordering::Relaxed) {
+                        break;
+                    }
+                }
+            }
+        })
+        .detach();
+        // × while something runs: asked first
+        let weak = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            weak.update(cx, |app, cx| app.close_requested(window, cx))
+                .unwrap_or(true)
+        });
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
         let mut app = HeMiMizerApp {
             scroll_top: false,
             steps,
@@ -321,7 +398,6 @@ impl HeMiMizerApp {
             source,
             theme_checked: Instant::now(),
             hwnd,
-            mica,
             look,
             about: false,
             dialog: None,
@@ -391,6 +467,17 @@ impl HeMiMizerApp {
             .collect(),
             this_pc: None,
             reached: 0,
+            focus,
+            scroll: ScrollHandle::new(),
+            fields: HashMap::new(),
+            subs: Vec::new(),
+            menu: None,
+            dd_open: None,
+            dd_lit: None,
+            dd_items: Vec::new(),
+            dd_pick: None,
+            dd_scroll: ScrollHandle::new(),
+            closing: false,
         };
         // the settings of the programs: on when they are on this PC (they are offered only for the programs chosen)
         for (i, it) in app.backup_items.iter().enumerate() {
@@ -400,16 +487,16 @@ impl HeMiMizerApp {
             }
         }
         if mode == Mode::Resume {
-            app.start(&cc.egui_ctx);
+            app.start();
         } else if !app.look.no_updates && !crate::selfupdate::launcher_present() {
             // a newer HeMiMizer, offered on the first page (never while it works after a restart)
-            app.check_updates(&cc.egui_ctx);
+            app.check_updates();
         }
         app
     }
 
     /// Asks GitHub for a newer HeMiMizer in the background (the window is not held up).
-    fn check_updates(&mut self, ctx: &egui::Context) {
+    fn check_updates(&mut self) {
         self.upd_asked = Some(Instant::now());
         // a download running or a failure shown stays as it is
         if !matches!(
@@ -418,12 +505,11 @@ impl HeMiMizerApp {
         ) {
             return;
         }
-        let c = ctx.clone();
-        crate::selfupdate::check(self.upd.clone(), move || c.request_repaint());
+        crate::selfupdate::check(self.upd.clone(), wake);
     }
 
     /// While HeMiMizer runs, GitHub is asked again as often as Settings → Updates says (a changed choice counts at once).
-    fn follow_updates(&mut self, ctx: &egui::Context) {
+    fn follow_updates(&mut self) {
         if self.look.no_updates {
             return;
         }
@@ -435,12 +521,12 @@ impl HeMiMizerApp {
                 // HeMi Launcher came meanwhile: it keeps HeMiMizer up to date
                 self.upd_asked = Some(Instant::now());
             } else {
-                self.check_updates(ctx);
+                self.check_updates();
             }
         }
     }
 
-    fn start(&mut self, ctx: &egui::Context) {
+    fn start(&mut self) {
         // a password left empty: the one saved in Windows is used (if there is one)
         let passwords: Vec<_> = self
             .passwords
@@ -461,14 +547,14 @@ impl HeMiMizerApp {
         self.failures.clear();
         self.failed_steps.clear();
         self.notes.clear();
-        let ctx = ctx.clone();
-        steps::run(self.chosen.clone(), passwords, self.tx.clone(), move || {
-            ctx.request_repaint()
-        });
+        steps::run(self.chosen.clone(), passwords, self.tx.clone(), wake);
     }
 
-    fn poll(&mut self) {
+    /// The messages of the threads; true when something came.
+    fn poll(&mut self) -> bool {
+        let mut changed = false;
         while let Ok(ev) = self.brx.try_recv() {
+            changed = true;
             match ev {
                 crate::backup::Event::Start(i) => {
                     self.backup_now = Some(i);
@@ -493,6 +579,7 @@ impl HeMiMizerApp {
             }
         }
         while let Ok(ev) = self.rx.try_recv() {
+            changed = true;
             match ev {
                 Event::Start(i) => {
                     self.current = Some(i);
@@ -539,641 +626,709 @@ impl HeMiMizerApp {
                 }
             }
         }
+        changed
     }
 
     /// Light / dark or the accent color changed (in Windows or in HeMiDock): the new colours at once.
-    fn follow_theme(&mut self, ctx: &egui::Context) {
+    fn follow_theme(&mut self, cx: &mut App) -> bool {
         if self.theme_checked.elapsed() < Duration::from_secs(2) {
-            return;
+            return false;
         }
         self.theme_checked = Instant::now();
         let source = theme::read_source(self.look.theme);
-        if source != self.source {
-            self.source = source;
-            self.p = theme::palette(&source);
-            theme::apply(ctx, &self.p);
-            self.mica = theme::style_window(self.hwnd, &self.p);
+        if source == self.source {
+            return false;
         }
+        self.source = source;
+        self.p = theme::palette(&source);
+        theme::style_window(self.hwnd, &self.p);
+        apply_component_theme(&self.p, cx);
+        true
     }
 
     // ------------------------------------------------------------------ the window
 
-    fn header(&self, ui: &mut egui::Ui, acts: &mut Vec<Action>) {
-        let p = self.p;
-        ui.horizontal(|ui| {
-            ui.set_min_height(40.0);
-            // back to the first page from the backup and from the start of the setup
-            let back_to_choose = !self.about
-                && ((matches!(
-                    self.phase,
-                    Phase::BackedUp | Phase::Start | Phase::Wizard(_)
-                ) && self.fresh)
-                    || (self.phase == Phase::Usb && !self.usb.running())
-                    || (self.phase == Phase::Iso && !self.iso.running())
-                    || (self.phase == Phase::Download && !self.dl.running()));
-            if self.about || back_to_choose {
-                if Btn::new("")
-                    .icon(glyph::BACK)
-                    .subtle()
-                    .show(ui, &p)
-                    .clicked()
-                {
-                    acts.push(match self.phase {
-                        _ if self.about => Action::About(false),
-                        // the wizard page by page; the start goes back to its last page
-                        Phase::Wizard(_) | Phase::Start => Action::Prev,
-                        _ => Action::Go(Phase::Choose),
-                    });
-                }
-                ui.add_space(4.0);
+    /// A click that does `a`.
+    fn on(cx: &Context<Self>, a: Action) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+        cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| {
+            this.act(vec![a.clone()], window, cx)
+        })
+    }
+
+    /// A click that changes the state of the window directly (the boxes of the pages of the tools).
+    fn with(
+        cx: &Context<Self>,
+        f: impl Fn(&mut Self) + 'static,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+        cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
+            f(this);
+            cx.notify();
+        })
+    }
+
+    /// A text field (made the first time it is shown, with `value`): its changes go to the state of the window
+    /// (`set_field`); the right click opens the menu of text fields in the look of Windows 11.
+    #[allow(clippy::too_many_arguments)]
+    fn field(
+        &mut self,
+        key: &str,
+        value: &str,
+        hint: &str,
+        masked: bool,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let state = match self.fields.get(key) {
+            Some(s) => s.clone(),
+            None => {
+                let (hint, value) = (hint.to_string(), value.to_string());
+                let state = cx.new(|cx| {
+                    let mut s = InputState::new(window, cx)
+                        .placeholder(hint)
+                        .masked(masked)
+                        .context_menu(false);
+                    s.set_value(value, window, cx);
+                    s
+                });
+                let k = key.to_string();
+                self.subs.push(cx.subscribe_in(
+                    &state,
+                    window,
+                    move |this, state, e: &InputEvent, window, cx| match e {
+                        InputEvent::Change => {
+                            let v = state.read(cx).value().to_string();
+                            this.set_field(&k, v);
+                            cx.notify();
+                        }
+                        InputEvent::PressEnter { .. } => this.field_enter(&k, window, cx),
+                        _ => {}
+                    },
+                ));
+                self.fields.insert(key.to_string(), state.clone());
+                state
             }
-            let title = if self.about {
-                tr("Settings", "Nastavení")
-            } else {
-                match self.phase {
-                    Phase::Wizard(page) => self.page_title(page),
-                    Phase::BackingUp | Phase::BackedUp => {
-                        tr("Back up this PC", "Zálohovat toto PC")
-                    }
-                    Phase::Start => tr("Set up this PC", "Nastavit toto PC"),
-                    Phase::Unlock => "Protected backup",
-                    Phase::Usb => "Windows USB stick",
-                    Phase::Iso => "Custom Windows ISO",
-                    Phase::Download => "Download Windows",
-                    _ => "HeMiMizer",
+        };
+        let menu_state = state.clone();
+        div()
+            .id(SharedString::from(format!("field-{key}")))
+            .min_w_0()
+            .when(!enabled, |d| d.opacity(0.5))
+            .child(Input::new(&state).cleanable(false).disabled(!enabled))
+            .when(enabled, |d| {
+                d.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                        this.dd_open = None;
+                        this.menu = Some(ui::field_menu(e.position, &menu_state, cx));
+                        cx.notify();
+                    }),
+                )
+            })
+    }
+
+    /// The value of a text field written by the window (Browse, a default): shown in the field too.
+    fn put_field(&mut self, key: &str, value: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_field(key, value.to_string());
+        if let Some(s) = self.fields.get(key) {
+            let v = value.to_string();
+            s.update(cx, |s, cx| s.set_value(v, window, cx));
+        }
+    }
+
+    /// A text field changed: its value into the state of the window.
+    fn set_field(&mut self, key: &str, v: String) {
+        let index = |prefix: &str| key.strip_prefix(prefix).and_then(|n| n.parse::<usize>().ok());
+        match key {
+            "unlock_pw" => self.unlock_pw = v,
+            "search" => self.search = v,
+            "seal_pw" => self.seal_pw = v,
+            "seal_pw2" => self.seal_pw2 = v,
+            "pc_name" => self.plan.pc_name = v,
+            "save_to" => self.save_to = v,
+            _ if key.starts_with("drv") => {
+                if let Some(i) = index("drv").filter(|i| *i < 2) {
+                    self.driver_paths[i] = v;
                 }
-            };
-            ui.label(
-                RichText::new(title)
-                    .font(theme::display(28.0))
-                    .color(p.text),
-            );
-            if !self.about {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if Btn::new("")
+            }
+            _ if key.starts_with("need") => {
+                if let (Some(i), Some(list)) = (index("need"), self.need_files.as_mut())
+                    && let Some(row) = list.get_mut(i)
+                {
+                    row.3 = v;
+                }
+            }
+            _ if key.starts_with("pwuser") => {
+                if let Some(row) = index("pwuser").and_then(|i| self.passwords.get_mut(i)) {
+                    row.1 = v;
+                }
+            }
+            _ if key.starts_with("pwpass") => {
+                if let Some(row) = index("pwpass").and_then(|i| self.passwords.get_mut(i)) {
+                    row.2 = v;
+                }
+            }
+            _ if key.starts_with("usb_") => self.usb.set_field(key, v),
+            _ if key.starts_with("iso_") => self.iso.set_field(key, v),
+            _ if key.starts_with("dl_") => self.dl.set_field(key, v),
+            _ => {}
+        }
+    }
+
+    /// Enter in a text field.
+    fn field_enter(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if key == "unlock_pw" && !self.unlock_pw.is_empty() {
+            self.act(vec![Action::Unlock], window, cx);
+        } else if key.starts_with("pwpass") {
+            self.act(vec![Action::Start], window, cx);
+        }
+    }
+
+    /// A combo box: its list opens below it; a letter typed jumps in it, Enter and the arrows choose (keys below).
+    #[allow(clippy::too_many_arguments)]
+    fn dropdown(
+        &mut self,
+        id: &'static str,
+        current: usize,
+        items: &[&str],
+        width: f32,
+        cx: &mut Context<Self>,
+        choose: impl Fn(usize) -> Action + 'static,
+    ) -> Div {
+        let choose: OnChoose = Rc::new(choose);
+        let open = self.dd_open == Some(id);
+        if open {
+            self.dd_items = items.iter().map(|s| s.to_string()).collect();
+            self.dd_pick = Some(choose.clone());
+        }
+        let lit = self.dd_lit;
+        ui::dropdown(
+            id,
+            &self.p,
+            current,
+            items,
+            width,
+            open.then_some((lit, &self.dd_scroll)),
+            Self::on(cx, Action::Dropdown((!open).then_some(id))),
+            cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.dd_open = None;
+                cx.notify();
+            }),
+            {
+                let pick = cx.listener(move |this, i: &usize, window, cx| {
+                    this.dd_open = None;
+                    this.act(vec![choose(*i)], window, cx);
+                });
+                move |i: usize, window: &mut Window, cx: &mut App| pick(&i, window, cx)
+            },
+        )
+    }
+
+    fn header(&self, cx: &mut Context<Self>) -> Div {
+        let p = self.p;
+        // back to the first page from the backup and from the start of the setup
+        let back_to_choose = !self.about
+            && ((matches!(
+                self.phase,
+                Phase::BackedUp | Phase::Start | Phase::Wizard(_)
+            ) && self.fresh)
+                || (self.phase == Phase::Usb && !self.usb.running())
+                || (self.phase == Phase::Iso && !self.iso.running())
+                || (self.phase == Phase::Download && !self.dl.running()));
+        let back = match self.phase {
+            _ if self.about => Action::About(false),
+            // the wizard page by page; the start goes back to its last page
+            Phase::Wizard(_) | Phase::Start => Action::Prev,
+            _ => Action::Go(Phase::Choose),
+        };
+        let title = if self.about {
+            tr("Settings", "Nastavení")
+        } else {
+            match self.phase {
+                Phase::Wizard(page) => self.page_title(page),
+                Phase::BackingUp | Phase::BackedUp => tr("Back up this PC", "Zálohovat toto PC"),
+                Phase::Start => tr("Set up this PC", "Nastavit toto PC"),
+                Phase::Unlock => "Protected backup",
+                Phase::Usb => "Windows USB stick",
+                Phase::Iso => "Custom Windows ISO",
+                Phase::Download => "Download Windows",
+                _ => "HeMiMizer",
+            }
+        };
+        let top = row(40.0)
+            .when(self.about || back_to_choose, |d| {
+                d.child(
+                    Btn::new("back", "")
+                        .icon(glyph::BACK)
+                        .subtle()
+                        .render(&p, Self::on(cx, back)),
+                )
+            })
+            .child(ui::title(title, p.text).flex_1().min_w_0().truncate())
+            .when(!self.about, |d| {
+                d.child(
+                    Btn::new("settings", "")
                         .icon(glyph::SETTINGS)
                         .subtle()
-                        .show(ui, &p)
-                        .clicked()
-                    {
-                        acts.push(Action::About(true));
-                    }
-                });
-            }
-        });
+                        .tip(tr("Settings", "Nastavení"))
+                        .render(&p, Self::on(cx, Action::About(true))),
+                )
+            });
+        let mut head = div().flex().flex_col().child(top);
         if let (Phase::Wizard(page), false) = (self.phase, self.about) {
-            ui.add_space(10.0);
-            self.stepper(ui, page, acts);
-            ui.add_space(4.0);
+            head = head.child(div().h(px(10.0))).child(self.stepper(page, cx)).child(div().h(px(12.0)));
         } else {
-            ui.add_space(18.0);
+            head = head.child(div().h(px(18.0)));
         }
+        head
     }
 
     /// Settings, as in the other HeMi apps: the theme, then About with the links side by side.
-    fn about_page(&self, ui: &mut egui::Ui, acts: &mut Vec<Action>) {
+    fn about_page(&mut self, cx: &mut Context<Self>) -> Div {
         let p = self.p;
-        ui.spacing_mut().item_spacing.y = 4.0;
-        section(ui, &p, "Appearance");
-        card(ui, &p, |ui| {
-            row_layout(ui, 44.0, |ui| {
-                ui.label(RichText::new("Theme").size(14.0).color(p.text));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if let Some(i) = crate::widgets::dropdown(
-                        ui,
-                        &p,
-                        self.look.theme as usize,
-                        &["Automatic", "Light", "Dark"],
-                        220.0,
-                    ) {
-                        acts.push(Action::SetTheme(i as u8));
-                    }
+        let theme_dd = self.dropdown(
+            "theme",
+            self.look.theme as usize,
+            &["Automatic", "Light", "Dark"],
+            220.0,
+            cx,
+            |i| Action::SetTheme(i as u8),
+        );
+        let mut page = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(section(&p, "Appearance"))
+            .child(card(&p).child(row(44.0).child(text("Theme", 14.0, p.text).flex_1()).child(theme_dd)))
+            .child(div().h(px(10.0)))
+            .child(section(&p, "Updates"));
+        if crate::selfupdate::launcher_present() {
+            page = page.child(card(&p).child(
+                row(52.0).child(two_lines(&p, "Updates", "HeMi Launcher keeps HeMiMizer up to date.")),
+            ));
+        } else {
+            page = page.child(
+                card(&p).child(
+                    row(52.0)
+                        .child(two_lines(
+                            &p,
+                            tr("Look for new versions automatically", "Automaticky hledat nové verze"),
+                            tr(
+                                "Asks GitHub for the newest release and offers it on the first page.",
+                                "Zeptá se GitHubu na nejnovější verzi a nabídne ji na první stránce.",
+                            ),
+                        ))
+                        .child(ui::toggle(
+                            "updates",
+                            &p,
+                            !self.look.no_updates,
+                            Self::on(cx, Action::SetUpdates(self.look.no_updates)),
+                        )),
+                ),
+            );
+            // how often: only while the automatic updates are on
+            if !self.look.no_updates {
+                let names = [
+                    tr("Only at the start", "Jen při spuštění"),
+                    tr("Every hour", "Každou hodinu"),
+                    tr("Every 3 hours", "Každé 3 hodiny"),
+                    tr("Every 6 hours", "Každých 6 hodin"),
+                    tr("Once a day", "Jednou denně"),
+                ];
+                let hours = crate::look::UPDATE_HOURS;
+                let now = hours
+                    .iter()
+                    .position(|&h| h == self.look.update_hours)
+                    .unwrap_or(3);
+                let dd = self.dropdown("update-hours", now, &names, 220.0, cx, move |i| {
+                    Action::SetUpdateHours(hours.get(i).copied().unwrap_or(24))
                 });
-            });
-        });
-        ui.add_space(14.0);
-        section(ui, &p, "Updates");
-        card(ui, &p, |ui| {
-            row_layout(ui, 52.0, |ui| {
-                if crate::selfupdate::launcher_present() {
-                    crate::widgets::two_lines(
-                        ui,
-                        &p,
-                        "Updates",
-                        "HeMi Launcher keeps HeMiMizer up to date.",
-                    );
-                } else {
-                    crate::widgets::two_lines(
-                        ui,
-                        &p,
-                        tr(
-                            "Look for new versions automatically",
-                            "Automaticky hledat nové verze",
-                        ),
-                        tr(
-                            "Asks GitHub for the newest release and offers it on the first page.",
-                            "Zeptá se GitHubu na nejnovější verzi a nabídne ji na první stránce.",
-                        ),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if crate::widgets::toggle(ui, &p, !self.look.no_updates).clicked() {
-                            acts.push(Action::SetUpdates(self.look.no_updates));
-                        }
-                    });
-                }
-            });
-        });
-        // how often: only while the automatic updates are on
-        if !self.look.no_updates && !crate::selfupdate::launcher_present() {
-            card(ui, &p, |ui| {
-                row_layout(ui, 44.0, |ui| {
-                    ui.label(
-                        RichText::new(tr("How often", "Jak často"))
-                            .size(14.0)
-                            .color(p.text),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let names = [
-                            tr("Only at the start", "Jen při spuštění"),
-                            tr("Every hour", "Každou hodinu"),
-                            tr("Every 3 hours", "Každé 3 hodiny"),
-                            tr("Every 6 hours", "Každých 6 hodin"),
-                            tr("Once a day", "Jednou denně"),
-                        ];
-                        let hours = crate::look::UPDATE_HOURS;
-                        let now = hours
-                            .iter()
-                            .position(|&h| h == self.look.update_hours)
-                            .unwrap_or(3);
-                        if let Some(i) = crate::widgets::dropdown(ui, &p, now, &names, 220.0)
-                            && let Some(&h) = hours.get(i)
-                        {
-                            acts.push(Action::SetUpdateHours(h));
-                        }
-                    });
-                });
-            });
-        }
-        ui.add_space(14.0);
-        section(ui, &p, "Troubleshooting");
-        card(ui, &p, |ui| {
-            row_layout(ui, 52.0, |ui| {
-                crate::widgets::two_lines(
-                    ui,
-                    &p,
-                    "Logging",
-                    "Writes what HeMiMizer does to log.txt (no passwords, no user folders). Off by default.",
+                page = page.child(
+                    card(&p).child(row(44.0).child(text(tr("How often", "Jak často"), 14.0, p.text).flex_1()).child(dd)),
                 );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if crate::widgets::toggle(ui, &p, self.look.logging || cfg!(debug_assertions))
-                        .clicked()
-                    {
-                        acts.push(Action::SetLogging(!self.look.logging));
-                    }
-                });
-            });
-        });
-        card(ui, &p, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                if Btn::new("Open log")
-                    .enabled(sys::log_path().is_file())
-                    .show(ui, &p)
-                    .clicked()
-                {
-                    acts.push(Action::OpenLog);
-                }
-                if Btn::new("Open app folder").show(ui, &p).clicked() {
-                    acts.push(Action::OpenSettingsFolder);
-                }
-            });
-        });
-        ui.add_space(14.0);
-        section(ui, &p, "About");
-        let value = |ui: &mut egui::Ui, label: &str, value: &str| {
-            card(ui, &p, |ui| {
-                row_layout(ui, 44.0, |ui| {
-                    ui.label(RichText::new(label).size(14.0).color(p.text));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(RichText::new(value).size(14.0).color(p.text2));
-                    });
-                });
-            });
-        };
-        value(ui, "Author", "Richard Hemala");
-        value(ui, "Version", env!("CARGO_PKG_VERSION"));
-        let items = [("GitHub", REPO), ("Report a problem", ""), ("Licenses", "")];
-        if let Some(i) = card(ui, &p, |ui| crate::widgets::button_row(ui, &p, &items)) {
-            acts.push(match i {
-                0 => Action::Open(REPO.into()),
-                1 => Action::Open(format!("{REPO}/issues")),
-                _ => Action::OpenLicences,
-            });
+            }
         }
+        page = page
+            .child(div().h(px(10.0)))
+            .child(section(&p, "Troubleshooting"))
+            .child(
+                card(&p).child(
+                    row(52.0)
+                        .child(two_lines(
+                            &p,
+                            "Logging",
+                            "Writes what HeMiMizer does to log.txt (no passwords, no user folders). Off by default.",
+                        ))
+                        .child(ui::toggle(
+                            "logging",
+                            &p,
+                            self.look.logging || cfg!(debug_assertions),
+                            Self::on(cx, Action::SetLogging(!self.look.logging)),
+                        )),
+                ),
+            )
+            .child(
+                card(&p).child(
+                    row(44.0)
+                        .child(
+                            Btn::new("open-log", "Open log")
+                                .enabled(sys::log_path().is_file())
+                                .render(&p, Self::on(cx, Action::OpenLog)),
+                        )
+                        .child(
+                            Btn::new("open-folder", "Open app folder")
+                                .render(&p, Self::on(cx, Action::OpenSettingsFolder)),
+                        ),
+                ),
+            )
+            .child(div().h(px(10.0)))
+            .child(section(&p, "About"));
+        let value = |label: &str, value: &str| {
+            card(&p).child(
+                row(44.0)
+                    .child(text(label.to_string(), 14.0, p.text).flex_1())
+                    .child(text(value.to_string(), 14.0, p.text2)),
+            )
+        };
+        let link = |a: Action| -> ui::OnClick { Box::new(Self::on(cx, a)) };
+        page.child(value("Author", "Richard Hemala"))
+            .child(value("Version", env!("CARGO_PKG_VERSION")))
+            .child(card(&p).child(ui::button_row(
+                &p,
+                vec![
+                    ("GitHub".into(), REPO.into(), link(Action::Open(REPO.into()))),
+                    ("Report a problem".into(), "".into(), link(Action::Open(format!("{REPO}/issues")))),
+                    ("Licenses".into(), "".into(), link(Action::OpenLicences)),
+                ],
+            )))
     }
 
     /// A path field with Browse (the installers of the drivers, files that failed to download).
-    fn path_row(ui: &mut egui::Ui, p: &Palette, value: &mut String, hint: &str) -> bool {
-        let mut browse = false;
-        ui.horizontal(|ui| {
-            let w = ui.available_width() - 120.0;
-            ui.add(
-                egui::TextEdit::singleline(value)
-                    .hint_text(hint)
-                    .desired_width(w.max(100.0))
-                    .margin(vec2(8.0, 6.0)),
-            );
-            if Btn::new(tr("Browse…", "Procházet…")).show(ui, p).clicked() {
-                browse = true;
-            }
-        });
-        browse
+    #[allow(clippy::too_many_arguments)]
+    fn path_row(
+        &mut self,
+        key: &str,
+        value: &str,
+        hint: &str,
+        browse: Action,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.p;
+        let field = self.field(key, value, hint, false, true, window, cx);
+        row(36.0)
+            .child(field.flex_1())
+            .child(
+                Btn::new(SharedString::from(format!("browse-{key}")), tr("Browse…", "Procházet…"))
+                    .render(&p, Self::on(cx, browse)),
+            )
     }
 
     /// A newer HeMiMizer: offered on top of the first page, with the progress of its download.
-    fn update_bar(&self, ui: &mut egui::Ui, acts: &mut Vec<Action>) {
+    fn update_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
         let p = self.p;
         let state = self.upd.lock().unwrap().clone();
-        if state == crate::selfupdate::State::None {
-            return;
-        }
-        card(ui, &p, |ui| {
-            row_layout(ui, 48.0, |ui| {
-                ui.label(
-                    RichText::new(glyph::DOWNLOAD.to_string())
-                        .font(theme::icon(20.0))
-                        .color(p.accent_text),
-                );
-                ui.add_space(12.0);
-                match &state {
-                    crate::selfupdate::State::Available { version, .. } => {
-                        crate::widgets::two_lines(
-                            ui,
-                            &p,
-                            &format!("HeMiMizer {version} is out"),
-                            "Downloaded from GitHub, checked and started in place of this one.",
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if Btn::new("Update").accent().show(ui, &p).clicked() {
-                                acts.push(Action::SelfUpdate);
-                            }
-                        });
-                    }
-                    crate::selfupdate::State::Downloading(done, total) => {
-                        ui.vertical(|ui| {
-                            ui.label(
-                                RichText::new("Downloading the new HeMiMizer…")
-                                    .size(14.0)
-                                    .color(p.text),
-                            );
-                            let f = if *total > 0 {
-                                *done as f32 / *total as f32
-                            } else {
-                                0.0
-                            };
-                            ui.add(
-                                egui::ProgressBar::new(f)
-                                    .desired_height(6.0)
-                                    .fill(p.accent)
-                                    .corner_radius(3),
-                            );
-                        });
-                    }
-                    crate::selfupdate::State::Failed(e) => {
-                        crate::widgets::two_lines(ui, &p, "The update did not work", e);
-                    }
-                    crate::selfupdate::State::None => {}
-                }
-            });
-        });
-        ui.add_space(10.0);
+        let body = match &state {
+            crate::selfupdate::State::None => return None,
+            crate::selfupdate::State::Available { version, .. } => row(48.0)
+                .child(two_lines(
+                    &p,
+                    &format!("HeMiMizer {version} is out"),
+                    "Downloaded from GitHub, checked and started in place of this one.",
+                ))
+                .child(Btn::new("self-update", "Update").accent().render(&p, Self::on(cx, Action::SelfUpdate))),
+            crate::selfupdate::State::Downloading(done, total) => {
+                let f = if *total > 0 {
+                    *done as f32 / *total as f32
+                } else {
+                    0.0
+                };
+                row(48.0).child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(text("Downloading the new HeMiMizer…", 14.0, p.text))
+                        .child(ui::progress(&p, f)),
+                )
+            }
+            crate::selfupdate::State::Failed(e) => row(48.0).child(two_lines(&p, "The update did not work", e)),
+        };
+        Some(
+            card(&p).child(
+                row(48.0)
+                    .gap(px(12.0))
+                    .child(ui::glyph_el(glyph::DOWNLOAD, 20.0, p.accent_text))
+                    .child(body.flex_1()),
+            ),
+        )
+    }
+
+    /// A big card that is a button: an icon, a title and a line under it.
+    fn big_card(
+        &self,
+        id: &'static str,
+        g: char,
+        title: &str,
+        detail: &str,
+        go: Action,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = self.p;
+        div()
+            .id(id)
+            .w_full()
+            .bg(p.card)
+            .border_1()
+            .border_color(p.card_stroke)
+            .rounded(px(ui::CARD_RADIUS))
+            .pl(px(20.0))
+            .pr(px(18.0))
+            .py(px(14.0))
+            .cursor_pointer()
+            .hover(move |s| s.border_color(p.accent))
+            .on_click(Self::on(cx, go))
+            .child(
+                row(64.0)
+                    .gap(px(16.0))
+                    .child(ui::glyph_el(g, 28.0, p.accent_text).flex_none())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.0))
+                            .child(ui::semibold(title.to_string(), 17.0, p.text))
+                            .child(text(detail.to_string(), 13.0, p.text2)),
+                    ),
+            )
     }
 
     /// The first page: before a reinstall (backup) or after it (setup).
-    fn choose_page(&self, ui: &mut egui::Ui, acts: &mut Vec<Action>) {
+    fn choose_page(&self, cx: &mut Context<Self>) -> Div {
         let p = self.p;
-        self.update_bar(ui, acts);
-        let big = |ui: &mut egui::Ui,
-                   g: char,
-                   title: &str,
-                   detail: &str,
-                   go: Action,
-                   acts: &mut Vec<Action>| {
-            let resp = egui::Frame::new()
-                .fill(p.card)
-                .stroke(Stroke::new(1.0, p.card_stroke))
-                .corner_radius(crate::widgets::CARD_RADIUS)
-                .inner_margin(Margin {
-                    left: 20,
-                    right: 18,
-                    top: 14,
-                    bottom: 14,
-                })
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    row_layout(ui, 64.0, |ui| {
-                        ui.label(
-                            RichText::new(g.to_string())
-                                .font(theme::icon(28.0))
-                                .color(p.accent_text),
-                        );
-                        ui.add_space(16.0);
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 3.0;
-                            ui.label(
-                                RichText::new(title)
-                                    .font(theme::semibold(17.0))
-                                    .color(p.text),
-                            );
-                            ui.add(
-                                egui::Label::new(RichText::new(detail).size(13.0).color(p.text2))
-                                    .wrap(),
-                            );
-                        });
-                    });
-                })
-                .response
-                .interact(egui::Sense::click());
-            // the whole card is the button
-            if resp.hovered() {
-                ui.painter().rect_stroke(
-                    resp.rect,
-                    crate::widgets::CARD_RADIUS,
-                    Stroke::new(1.0, p.accent),
-                    egui::StrokeKind::Inside,
-                );
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            if resp.clicked() {
-                acts.push(go);
-            }
-        };
-        big(
-            ui,
-            glyph::SAVE,
-            "Back up this PC",
-            "Before reinstalling: choose what the new Windows gets, and save your settings (and the installers, if you like) into HeMiMizer's folder.",
-            Action::StartWizard(true),
-            acts,
-        );
-        ui.add_space(6.0);
         // with a backup the choices are made already; without one the wizard asks here
         let planned = crate::plan::Plan::load().is_some();
-        big(
-            ui,
-            glyph::PC,
-            "Set up this PC",
-            if planned {
-                "After reinstalling: drivers, programs and settings as chosen in the backup."
-            } else {
-                "After reinstalling, without a backup: choose drivers and programs, then HeMiMizer installs them and sets up Windows."
-            },
-            if planned {
-                Action::Go(Phase::Start)
-            } else {
-                Action::StartWizard(false)
-            },
-            acts,
-        );
-        ui.add_space(14.0);
-        section(ui, &p, "Tools");
-        big(
-            ui,
-            glyph::USB,
-            "Make a Windows USB stick",
-            "From a Windows 10 or 11 ISO, for UEFI or BIOS – with your choices for the installation (no TPM check, a local account…).",
-            Action::UsbOpen,
-            acts,
-        );
-        ui.add_space(6.0);
-        big(
-            ui,
-            glyph::DISC,
-            "Make a custom Windows ISO",
-            "A Windows 11 ISO without ads and extra apps – the easy choice, or choose yourself what goes, what stays and what is added.",
-            Action::IsoOpen,
-            acts,
-        );
-        ui.add_space(6.0);
-        big(
-            ui,
-            glyph::DOWNLOAD,
-            "Download Windows",
-            "The ISO of Windows 11 or 10 in your language.",
-            Action::DlOpen,
-            acts,
-        );
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .when_some(self.update_bar(cx), |d, bar| d.child(bar).child(div().h(px(4.0))))
+            .child(self.big_card(
+                "backup",
+                glyph::SAVE,
+                "Back up this PC",
+                "Before reinstalling: choose what the new Windows gets, and save your settings (and the installers, if you like) into HeMiMizer's folder.",
+                Action::StartWizard(true),
+                cx,
+            ))
+            .child(self.big_card(
+                "setup",
+                glyph::PC,
+                "Set up this PC",
+                if planned {
+                    "After reinstalling: drivers, programs and settings as chosen in the backup."
+                } else {
+                    "After reinstalling, without a backup: choose drivers and programs, then HeMiMizer installs them and sets up Windows."
+                },
+                if planned {
+                    Action::Go(Phase::Start)
+                } else {
+                    Action::StartWizard(false)
+                },
+                cx,
+            ))
+            .child(div().h(px(8.0)))
+            .child(section(&p, "Tools"))
+            .child(self.big_card(
+                "usb",
+                glyph::USB,
+                "Make a Windows USB stick",
+                "From a Windows 10 or 11 ISO, for UEFI or BIOS – with your choices for the installation (no TPM check, a local account…).",
+                Action::UsbOpen,
+                cx,
+            ))
+            .child(self.big_card(
+                "iso",
+                glyph::DISC,
+                "Make a custom Windows ISO",
+                "A Windows 11 ISO without ads and extra apps – the easy choice, or choose yourself what goes, what stays and what is added.",
+                Action::IsoOpen,
+                cx,
+            ))
+            .child(self.big_card(
+                "download",
+                glyph::DOWNLOAD,
+                "Download Windows",
+                "The ISO of Windows 11 or 10 in your language.",
+                Action::DlOpen,
+                cx,
+            ))
     }
 
     /// A small rounded tile with an icon in the accent color.
-    fn icon_tile(ui: &mut egui::Ui, p: &Palette, g: char, size: f32) {
-        let (r, _) = ui.allocate_exact_size(vec2(size, size), egui::Sense::hover());
-        ui.painter()
-            .rect_filled(r, 8, theme::mix(p.card, p.accent, 0.20));
-        ui.painter().text(
-            r.center(),
-            egui::Align2::CENTER_CENTER,
-            g,
-            theme::icon(size * 0.5),
-            p.accent_text,
-        );
+    fn icon_tile(p: &Palette, g: char, size: f32) -> Div {
+        div()
+            .flex_none()
+            .size(px(size))
+            .rounded(px(8.0))
+            .bg(theme::mix(p.card, p.accent, 0.20))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(ui::glyph_el(g, size * 0.5, p.accent_text))
     }
 
     /// A card that switches something on or off – the whole card is the switch: an optional icon, the title with
-    /// small tags, a line under it and the toggle on the right. Returns true when clicked.
+    /// small tags, a line under it and the toggle on the right.
+    #[allow(clippy::too_many_arguments)]
     fn choice_card(
-        ui: &mut egui::Ui,
+        id: impl Into<ElementId>,
         p: &Palette,
         icon: Option<char>,
         title: &str,
         full: &str,
         tags: &[(String, Color32)],
         on: bool,
-    ) -> bool {
+        click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Stateful<Div> {
+        let p = *p;
         // a short line on the card; the whole text with an "i" when the mouse is over it
         let (line, more) = short_line(full);
-        let resp = egui::Frame::new()
-            .fill(if on {
+        let tip = SharedString::from(full.to_string());
+        let mut title_row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .min_w_0()
+            .child(ui::line(title.to_string(), 14.0, p.text));
+        if more {
+            title_row = title_row.child(ui::glyph_el(glyph::INFO, 12.0, p.text3).flex_none());
+        }
+        for (t, c) in tags {
+            title_row = title_row.child(text(t.clone(), 11.5, *c).flex_none().whitespace_nowrap());
+        }
+        div()
+            .id(id)
+            .w_full()
+            .min_w_0()
+            .bg(if on {
                 theme::mix(p.card, p.accent, 0.07)
             } else {
                 p.card
             })
-            .stroke(Stroke::new(
-                1.0,
-                if on {
-                    theme::mix(p.card_stroke, p.accent, 0.40)
-                } else {
-                    p.card_stroke
-                },
-            ))
-            .corner_radius(crate::widgets::CARD_RADIUS)
-            .inner_margin(Margin {
-                left: 12,
-                right: 14,
-                top: 7,
-                bottom: 7,
+            .border_1()
+            .border_color(if on {
+                theme::mix(p.card_stroke, p.accent, 0.40)
+            } else {
+                p.card_stroke
             })
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                row_layout(ui, 36.0, |ui| {
-                    if let Some(g) = icon {
-                        Self::icon_tile(ui, p, g, 32.0);
-                        ui.add_space(8.0);
-                    }
-                    let text_w = (ui.available_width() - 52.0).max(60.0);
-                    ui.allocate_ui_with_layout(
-                        vec2(text_w, 36.0),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            ui.spacing_mut().item_spacing.y = 1.0;
-                            ui.add_space(if line.is_empty() { 9.0 } else { 0.0 });
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                ui.add(
-                                    egui::Label::new(RichText::new(title).size(14.0).color(p.text))
-                                        .truncate(),
-                                );
-                                if more {
-                                    ui.label(
-                                        RichText::new(glyph::INFO.to_string())
-                                            .font(theme::icon(12.0))
-                                            .color(p.text3),
-                                    );
-                                }
-                                for (t, c) in tags {
-                                    ui.label(RichText::new(t.as_str()).size(11.5).color(*c));
-                                }
-                            });
-                            if !line.is_empty() {
-                                ui.add(
-                                    egui::Label::new(RichText::new(line).size(12.0).color(p.text2))
-                                        .truncate(),
-                                );
-                            }
-                        },
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        crate::widgets::toggle(ui, p, on);
-                    });
-                });
+            .rounded(px(ui::CARD_RADIUS))
+            .pl(px(12.0))
+            .pr(px(14.0))
+            .py(px(7.0))
+            .cursor_pointer()
+            .hover(move |s| s.border_color(p.accent))
+            .on_click(click)
+            .when(more, |d| {
+                d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             })
-            .response
-            .interact(egui::Sense::click());
-        let resp = if more {
-            resp.on_hover_ui(|ui| {
-                ui.set_max_width(380.0);
-                ui.label(RichText::new(full).size(12.5));
-            })
-        } else {
-            resp
-        };
-        if resp.hovered() {
-            ui.painter().rect_stroke(
-                resp.rect,
-                crate::widgets::CARD_RADIUS,
-                Stroke::new(1.0, p.accent),
-                egui::StrokeKind::Inside,
-            );
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        resp.clicked()
+            .child(
+                row(36.0)
+                    .when_some(icon, |d, g| d.child(Self::icon_tile(&p, g, 32.0)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.0))
+                            .child(title_row)
+                            .when(!line.is_empty(), |d| d.child(ui::line(line.to_string(), 12.0, p.text2))),
+                    )
+                    .child(ui::toggle_look(&p, on)),
+            )
     }
 
     /// The head of a section that folds: an arrow, an icon, the title and how many are on; a click folds or unfolds it.
-    /// Returns whether it is open.
+    /// Returns it and whether it is open.
     #[allow(clippy::too_many_arguments)]
     fn fold_head(
         &self,
-        ui: &mut egui::Ui,
         icon: Option<char>,
         title: &str,
         on: usize,
         all: usize,
         force_open: bool,
-        acts: &mut Vec<Action>,
-    ) -> bool {
+        cx: &mut Context<Self>,
+    ) -> (Stateful<Div>, bool) {
         let p = self.p;
         let open = force_open || !self.folded.contains(title);
-        let resp = ui
-            .horizontal(|ui| {
-                ui.set_min_height(30.0);
-                let arrow = if open {
-                    glyph::CHEVRON_DOWN
-                } else {
-                    glyph::CHEVRON_RIGHT
-                };
-                ui.label(
-                    RichText::new(arrow.to_string())
-                        .font(theme::icon(10.0))
-                        .color(p.text2),
-                );
-                ui.add_space(2.0);
-                if let Some(g) = icon {
-                    ui.label(
-                        RichText::new(g.to_string())
-                            .font(theme::icon(15.0))
-                            .color(p.accent_text),
-                    );
-                    ui.add_space(2.0);
-                }
-                ui.label(
-                    RichText::new(title)
-                        .font(theme::semibold(14.0))
-                        .color(p.text),
-                );
-                ui.add_space(4.0);
-                // how many are on, as a small pill
-                let text = format!("{on} of {all}");
-                let galley = ui.painter().layout_no_wrap(
-                    text,
-                    theme::body(11.5),
-                    if on > 0 { p.on_accent } else { p.text2 },
-                );
-                let (r, _) =
-                    ui.allocate_exact_size(galley.size() + vec2(14.0, 4.0), egui::Sense::hover());
-                ui.painter().rect_filled(
-                    r,
-                    9,
-                    if on > 0 {
+        let arrow = if open {
+            glyph::CHEVRON_DOWN
+        } else {
+            glyph::CHEVRON_RIGHT
+        };
+        let head = div()
+            .id(SharedString::from(format!("fold-{title}")))
+            .w_full()
+            .min_h(px(30.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .when(!force_open, |d| {
+                d.cursor_pointer().on_click(Self::on(cx, Action::Fold(title.to_string())))
+            })
+            .child(ui::glyph_el(arrow, 10.0, p.text2))
+            .when_some(icon, |d, g| d.child(ui::glyph_el(g, 15.0, p.accent_text)))
+            .child(ui::semibold(title.to_string(), 14.0, p.text))
+            // how many are on, as a small pill
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(7.0))
+                    .py(px(1.0))
+                    .rounded(px(9.0))
+                    .bg(if on > 0 {
                         p.accent
                     } else {
                         theme::mix(p.card, p.text3, 0.25)
-                    },
-                );
-                ui.painter()
-                    .galley(r.center() - galley.size() / 2.0, galley, p.text);
-                ui.allocate_space(vec2(ui.available_width(), 1.0));
-            })
-            .response
-            .interact(egui::Sense::click());
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        if resp.clicked() && !force_open {
-            acts.push(Action::Fold(title.to_string()));
-        }
-        open
+                    })
+                    .child(text(
+                        format!("{on} of {all}"),
+                        11.5,
+                        if on > 0 { p.on_accent } else { p.text2 },
+                    )),
+            );
+        (head, open)
     }
 
     /// Cards in two columns (a long list fits on one screen).
     fn pick_grid(
         &self,
-        ui: &mut egui::Ui,
         items: &[&'static crate::catalog::Item],
         icon: Option<char>,
-        acts: &mut Vec<Action>,
-    ) {
+        cx: &mut Context<Self>,
+    ) -> Div {
         let p = self.p;
-        for pair in items.chunks(2) {
-            ui.columns(2, |cols| {
-                for (col, item) in cols.iter_mut().zip(pair) {
-                    let on = self.plan.has(item.id);
-                    if Self::choice_card(col, &p, icon, item.name, item.line, &[], on) {
-                        acts.push(Action::Pick(item.id, !on));
-                    }
-                }
-            });
-        }
+        two_columns(items.iter().map(|item| {
+            let on = self.plan.has(item.id);
+            Self::choice_card(
+                SharedString::from(format!("pick-{}", item.id)),
+                &p,
+                icon,
+                item.name,
+                item.line,
+                &[],
+                on,
+                Self::on(cx, Action::Pick(item.id, !on)),
+            )
+            .into_any_element()
+        }))
     }
 
     /// The pages of this wizard: the settings and own folders only before a backup. (The license terms are accepted
@@ -1247,59 +1402,50 @@ impl HeMiMizerApp {
     }
 
     /// A protected backup: the password, then its settings are opened (HeMiMizer starts again with them).
-    fn unlock_page(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Action>) {
+    fn unlock_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.p;
         let state = self.unlock.lock().unwrap().clone();
-        info_bar(
-            ui,
-            &p,
-            Tone::Caution,
-            "This backup is protected with a password. Type it to set up this PC with it.",
-            None,
-        );
-        ui.add_space(10.0);
-        card(ui, &p, |ui| {
-            ui.add_space(4.0);
-            ui.label(RichText::new("Backup password").size(14.0).color(p.text));
-            ui.add_space(6.0);
-            let r = ui.add_enabled(
-                state != Some(None),
-                egui::TextEdit::singleline(&mut self.unlock_pw)
-                    .password(true)
-                    .desired_width(f32::INFINITY)
-                    .margin(vec2(8.0, 6.0)),
-            );
-            if r.lost_focus()
-                && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                && !self.unlock_pw.is_empty()
-            {
-                acts.push(Action::Unlock);
-            }
-            ui.add_space(4.0);
-        });
-        match &state {
-            Some(None) => {
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.add(egui::Spinner::new().size(16.0).color(p.accent_text));
-                    ui.label(
-                        RichText::new("Opening the backup…")
-                            .size(13.0)
-                            .color(p.text2),
-                    );
-                });
-            }
-            Some(Some(Err(e))) => {
-                ui.add_space(6.0);
-                ui.label(RichText::new(e.as_str()).size(13.0).color(p.critical));
-            }
-            _ => {}
-        }
-        ui.add_space(10.0);
-        ui.add(
-            egui::Label::new(RichText::new("Forgot it? The backup cannot be opened without it – go on without the backup and choose everything again in the wizard.").size(12.0).color(p.text3))
-                .wrap(),
-        );
+        let field = self.field("unlock_pw", "", "", true, state != Some(None), window, cx);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(info_bar(
+                &p,
+                Tone::Caution,
+                "This backup is protected with a password. Type it to set up this PC with it.",
+                None,
+            ))
+            .child(
+                card(&p).child(
+                    div()
+                        .py(px(4.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(text("Backup password", 14.0, p.text))
+                        .child(field),
+                ),
+            )
+            .when(state == Some(None), |d| {
+                d.child(
+                    row(24.0)
+                        .child(ui::spinner(&p, 16.0))
+                        .child(text("Opening the backup…", 13.0, p.text2)),
+                )
+            })
+            .when_some(
+                match &state {
+                    Some(Some(Err(e))) => Some(e.clone()),
+                    _ => None,
+                },
+                |d, e| d.child(text(e, 13.0, p.critical)),
+            )
+            .child(text(
+                "Forgot it? The backup cannot be opened without it – go on without the backup and choose everything again in the wizard.",
+                12.0,
+                p.text3,
+            ))
     }
 
     /// Can Next / Back up go on from this page?
@@ -1315,44 +1461,20 @@ impl HeMiMizerApp {
 
     /// The steps of the wizard as a line of circles: done ones with a tick, the current one bigger; a visited page is
     /// one click away.
-    fn stepper(&self, ui: &mut egui::Ui, page: Page, acts: &mut Vec<Action>) {
+    fn stepper(&self, page: Page, cx: &mut Context<Self>) -> Div {
         let p = self.p;
         let pages = self.pages();
         let cur = pages.iter().position(|x| *x == page).unwrap_or(0);
         let n = pages.len();
-        let (rect, _) =
-            ui.allocate_exact_size(vec2(ui.available_width(), 50.0), egui::Sense::hover());
-        let step = rect.width() / n as f32;
-        let cy = rect.top() + 13.0;
-        let x = |i: usize| rect.left() + step * (i as f32 + 0.5);
-        for i in 0..n.saturating_sub(1) {
-            let c = if i < cur { p.accent } else { p.card_stroke };
-            ui.painter().line_segment(
-                [pos2(x(i) + 15.0, cy), pos2(x(i + 1) - 15.0, cy)],
-                Stroke::new(2.0, c),
-            );
-        }
+        let mut line = div().w_full().h(px(50.0)).flex().flex_row();
         for (i, pg) in pages.iter().enumerate() {
-            let center = pos2(x(i), cy);
             let reach = i <= self.reached && i != cur;
-            let hit = egui::Rect::from_center_size(
-                pos2(x(i), rect.top() + 25.0),
-                vec2(step.min(110.0), 50.0),
-            );
-            let resp = ui.interact(
-                hit,
-                ui.scope_id().with(("wizard-step", i)),
-                if reach {
-                    egui::Sense::click()
-                } else {
-                    egui::Sense::hover()
-                },
-            );
-            let hover = reach && resp.hovered();
-            let painter = ui.painter();
-            if i == cur {
-                painter.circle_filled(center, 15.0, theme::mix(p.bg, p.accent, 0.25));
-            }
+            let half = |on: bool, show: bool| {
+                div()
+                    .flex_1()
+                    .h(px(2.0))
+                    .when(show, |d| d.bg(if on { p.accent } else { p.card_stroke }))
+            };
             let fill = if i <= cur {
                 p.accent
             } else if i <= self.reached {
@@ -1360,55 +1482,61 @@ impl HeMiMizerApp {
             } else {
                 p.bg
             };
-            painter.circle_filled(center, 11.0, fill);
-            if i > cur {
-                painter.circle_stroke(
-                    center,
-                    11.0,
-                    Stroke::new(1.5, if hover { p.accent } else { p.card_stroke }),
-                );
-            }
-            if i < cur {
-                painter.text(
-                    center,
-                    egui::Align2::CENTER_CENTER,
-                    glyph::CHECK,
-                    theme::icon(11.0),
-                    p.on_accent,
-                );
+            let mark = if i < cur {
+                ui::glyph_el(glyph::CHECK, 11.0, p.on_accent)
             } else {
-                let c = if i == cur { p.on_accent } else { p.text2 };
-                painter.text(
-                    center,
-                    egui::Align2::CENTER_CENTER,
-                    (i + 1).to_string(),
-                    theme::semibold(12.0),
-                    c,
-                );
-            }
-            let (font, color) = if i == cur {
-                (theme::semibold(12.0), p.text)
-            } else {
-                (
-                    theme::body(12.0),
-                    if hover { p.accent_text } else { p.text3 },
-                )
+                ui::semibold((i + 1).to_string(), 12.0, if i == cur { p.on_accent } else { p.text2 })
             };
-            painter.text(
-                pos2(x(i), rect.top() + 40.0),
-                egui::Align2::CENTER_CENTER,
-                self.page_short(*pg),
-                font,
-                color,
-            );
-            if hover {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            if resp.clicked() && reach {
-                acts.push(Action::GoPage(*pg));
-            }
+            let dot = div()
+                .size(px(22.0))
+                .rounded_full()
+                .bg(fill)
+                .when(i > cur, |d| d.border_1().border_color(p.card_stroke))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(mark);
+            let ring = div()
+                .flex_none()
+                .size(px(30.0))
+                .rounded_full()
+                .when(i == cur, |d| d.bg(theme::mix(p.bg, p.accent, 0.25)))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(dot);
+            let label = if i == cur {
+                ui::semibold(self.page_short(*pg), 12.0, p.text)
+            } else {
+                text(self.page_short(*pg), 12.0, p.text3)
+            };
+            let col = div()
+                .id(("wizard-step", i))
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .child(half(i <= cur && i > 0, i > 0))
+                        .child(ring)
+                        .child(half(i < cur, i + 1 < n)),
+                )
+                .child(label.truncate())
+                .when(reach, |d| {
+                    d.cursor_pointer()
+                        .hover(move |s| s.text_color(p.accent_text))
+                        .on_click(Self::on(cx, Action::GoPage(*pg)))
+                });
+            line = line.child(col);
         }
-        ui.add_space(6.0);
+        line
     }
 
     /// The programs chosen that are games (for the texts that depend on them).
@@ -1501,63 +1629,50 @@ impl HeMiMizerApp {
     }
 
     /// The pages of the wizard.
-    fn wizard_page(&mut self, ui: &mut egui::Ui, page: Page, acts: &mut Vec<Action>) {
+    fn wizard_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) -> Div {
         use crate::catalog::{self, Group};
         let p = self.p;
         // a new plan: the drivers and the software of the maker found on this PC are ticked once the hardware is known
-        if self.plan_fresh {
-            if let Some(h) = crate::hardware::ready() {
-                for id in h.suggested() {
-                    self.plan.set(id, true);
-                }
-                self.plan_fresh = false;
-            } else {
-                ui.ctx().request_repaint_after(Duration::from_millis(300));
+        // (until then the tick looks again)
+        if self.plan_fresh
+            && let Some(h) = crate::hardware::ready()
+        {
+            for id in h.suggested() {
+                self.plan.set(id, true);
             }
+            self.plan_fresh = false;
         }
         // before a backup: how the single settings of Windows are on this PC (read once)
         if page == Page::Windows && self.wizard_backup && self.this_pc.is_none() {
             self.this_pc = Some(crate::tweaks::ALL.iter().map(|t| (t.now)()).collect());
         }
-        let intro = |ui: &mut egui::Ui, text: &str| {
-            ui.add(egui::Label::new(RichText::new(text).size(13.0).color(p.text2)).wrap());
-            ui.add_space(10.0);
-        };
+        let intro = |s: &str| text(s.to_string(), 13.0, p.text2).pb(px(10.0));
+        let mut out = div().flex().flex_col().gap(px(6.0));
         match page {
             Page::Hardware => {
                 let hw = crate::hardware::ready();
-                match hw {
+                out = match hw {
                     Some(h) => {
-                        let text = if h.summary.is_empty() {
+                        let summary = if h.summary.is_empty() {
                             "This PC".to_string()
                         } else {
                             format!("This PC: {}", h.summary)
                         };
-                        card(ui, &p, |ui| {
-                            row_layout(ui, 36.0, |ui| {
-                                Self::icon_tile(ui, &p, glyph::PC, 32.0);
-                                ui.add_space(8.0);
-                                ui.add(
-                                    egui::Label::new(RichText::new(text).size(13.0).color(p.text))
-                                        .wrap(),
-                                );
-                            });
-                        });
-                        ui.add_space(10.0);
+                        out.child(
+                            card(&p).child(
+                                row(36.0)
+                                    .child(Self::icon_tile(&p, glyph::PC, 32.0))
+                                    .child(text(summary, 13.0, p.text).flex_1().min_w_0()),
+                            ),
+                        )
                     }
-                    None => {
-                        ui.horizontal(|ui| {
-                            ui.add(egui::Spinner::new().size(14.0).color(p.accent_text));
-                            ui.label(
-                                RichText::new("Detecting the hardware of this PC…")
-                                    .size(13.0)
-                                    .color(p.text2),
-                            );
-                        });
-                        ui.add_space(10.0);
-                    }
-                }
-                section(ui, &p, "Drivers");
+                    None => out.child(
+                        row(24.0)
+                            .child(ui::spinner(&p, 14.0))
+                            .child(text("Detecting the hardware of this PC…", 13.0, p.text2)),
+                    ),
+                };
+                out = out.child(div().h(px(4.0))).child(section(&p, "Drivers"));
                 let suggested = hw.map(|h| h.suggested()).unwrap_or_default();
                 for item in catalog::of(Group::Driver) {
                     let tags: Vec<(String, Color32)> = if suggested.contains(&item.id) {
@@ -1565,17 +1680,17 @@ impl HeMiMizerApp {
                     } else {
                         Vec::new()
                     };
-                    if Self::choice_card(
-                        ui,
+                    let on = self.plan.has(item.id);
+                    out = out.child(Self::choice_card(
+                        SharedString::from(format!("drv-{}", item.id)),
                         &p,
                         Some(glyph::DRIVER),
                         item.name,
                         item.line,
                         &tags,
-                        self.plan.has(item.id),
-                    ) {
-                        acts.push(Action::Pick(item.id, !self.plan.has(item.id)));
-                    }
+                        on,
+                        Self::on(cx, Action::Pick(item.id, !on)),
+                    ));
                 }
                 // the software of the maker of this laptop / PC / motherboard (and what was chosen before)
                 let tools = hw.map(|h| h.maker_tools()).unwrap_or_default();
@@ -1583,42 +1698,39 @@ impl HeMiMizerApp {
                     .filter(|i| tools.contains(&i.id) || self.plan.has(i.id))
                     .collect();
                 if !shown.is_empty() {
-                    ui.add_space(14.0);
                     let laptop = hw.is_some_and(|h| h.laptop);
-                    section(
-                        ui,
+                    out = out.child(div().h(px(8.0))).child(section(
                         &p,
                         if laptop {
                             "Software from the maker of this laptop"
                         } else {
                             "Software from the PC maker"
                         },
-                    );
+                    ));
                     for item in shown {
                         let tags: Vec<(String, Color32)> = if tools.contains(&item.id) {
                             vec![("For this PC".into(), p.accent_text)]
                         } else {
                             Vec::new()
                         };
-                        if Self::choice_card(
-                            ui,
+                        let on = self.plan.has(item.id);
+                        out = out.child(Self::choice_card(
+                            SharedString::from(format!("maker-{}", item.id)),
                             &p,
                             Some(glyph::PC),
                             item.name,
                             item.line,
                             &tags,
-                            self.plan.has(item.id),
-                        ) {
-                            acts.push(Action::Pick(item.id, !self.plan.has(item.id)));
-                        }
+                            on,
+                            Self::on(cx, Action::Pick(item.id, !on)),
+                        ));
                     }
                 }
             }
             Page::Browser => {
-                intro(
-                    ui,
+                out = out.child(intro(
                     "Microsoft Edge stays in Windows either way. Choose one more browser, or none.",
-                );
+                ));
                 let none = self.plan.browser().is_none();
                 static EDGE: catalog::Item = catalog::Item {
                     id: "",
@@ -1632,32 +1744,29 @@ impl HeMiMizerApp {
                 let all: Vec<&catalog::Item> = std::iter::once(&EDGE)
                     .chain(catalog::of(Group::Browser))
                     .collect();
-                for pair in all.chunks(2) {
-                    ui.columns(2, |cols| {
-                        for (col, item) in cols.iter_mut().zip(pair) {
-                            let on = if item.id.is_empty() {
-                                none
-                            } else {
-                                self.plan.has(item.id)
-                            };
-                            if Self::choice_card(
-                                col,
-                                &p,
-                                Some(glyph::GLOBE),
-                                item.name,
-                                item.line,
-                                &[],
-                                on,
-                            ) {
-                                acts.push(Action::Browser(if item.id.is_empty() || on {
-                                    None
-                                } else {
-                                    Some(item.id)
-                                }));
-                            }
-                        }
-                    });
-                }
+                out = out.child(two_columns(all.into_iter().map(|item| {
+                    let on = if item.id.is_empty() {
+                        none
+                    } else {
+                        self.plan.has(item.id)
+                    };
+                    let choice = if item.id.is_empty() || on {
+                        None
+                    } else {
+                        Some(item.id)
+                    };
+                    Self::choice_card(
+                        SharedString::from(format!("browser-{}", item.id)),
+                        &p,
+                        Some(glyph::GLOBE),
+                        item.name,
+                        item.line,
+                        &[],
+                        on,
+                        Self::on(cx, Action::Browser(choice)),
+                    )
+                    .into_any_element()
+                })));
             }
             Page::Apps => {
                 let chosen = self
@@ -1667,35 +1776,28 @@ impl HeMiMizerApp {
                     .filter_map(|id| catalog::find(id))
                     .filter(|i| matches!(i.group, Group::App | Group::Hemi))
                     .count();
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("The newest versions, installed quietly through winget.")
-                            .size(13.0)
-                            .color(p.text2),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(
-                            RichText::new(format!("Chosen: {chosen}"))
-                                .font(theme::semibold(13.0))
-                                .color(if chosen > 0 { p.accent_text } else { p.text3 }),
-                        );
-                    });
-                });
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(glyph::SEARCH.to_string())
-                            .font(theme::icon(14.0))
-                            .color(p.text2),
-                    );
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.search)
-                            .hint_text("Search the programs…")
-                            .desired_width(f32::INFINITY)
-                            .margin(vec2(10.0, 7.0)),
-                    );
-                });
-                ui.add_space(10.0);
+                let search = self.search.clone();
+                let field = self.field("search", &search, "Search the programs…", false, true, window, cx);
+                out = out
+                    .child(
+                        row(24.0)
+                            .child(
+                                text("The newest versions, installed quietly through winget.", 13.0, p.text2)
+                                    .flex_1()
+                                    .min_w_0(),
+                            )
+                            .child(ui::semibold(
+                                format!("Chosen: {chosen}"),
+                                13.0,
+                                if chosen > 0 { p.accent_text } else { p.text3 },
+                            )),
+                    )
+                    .child(
+                        row(36.0)
+                            .child(ui::glyph_el(glyph::SEARCH, 14.0, p.text2))
+                            .child(field.flex_1()),
+                    )
+                    .child(div().h(px(4.0)));
                 let q = self.search.trim().to_lowercase();
                 let fits = |i: &catalog::Item| {
                     q.is_empty()
@@ -1714,139 +1816,106 @@ impl HeMiMizerApp {
                         .filter(|i| self.plan.has(i.id))
                         .count();
                     let g = catalog::kind_glyph(*kind);
-                    if self.fold_head(
-                        ui,
+                    let (head, open) = self.fold_head(
                         Some(g),
                         title,
                         on,
                         catalog::of_kind(*kind).count(),
                         !q.is_empty(),
-                        acts,
-                    ) {
+                        cx,
+                    );
+                    out = out.child(head);
+                    if open {
                         let note = catalog::kind_note(*kind);
                         if !note.is_empty() {
-                            ui.add(
-                                egui::Label::new(RichText::new(note).size(12.0).color(p.text3))
-                                    .wrap(),
-                            );
-                            ui.add_space(4.0);
+                            out = out.child(text(note, 12.0, p.text3));
                         }
-                        self.pick_grid(ui, &items, Some(g), acts);
+                        out = out.child(self.pick_grid(&items, Some(g), cx));
                     }
-                    ui.add_space(8.0);
+                    out = out.child(div().h(px(4.0)));
                 }
                 let hemi: Vec<&'static catalog::Item> =
                     catalog::of(Group::Hemi).filter(|i| fits(i)).collect();
                 if !hemi.is_empty() {
                     any = true;
                     let on = hemi.iter().filter(|i| self.plan.has(i.id)).count();
-                    if self.fold_head(
-                        ui,
-                        Some(glyph::HEMI),
-                        "HeMi apps",
-                        on,
-                        hemi.len(),
-                        !q.is_empty(),
-                        acts,
-                    ) {
+                    let (head, open) =
+                        self.fold_head(Some(glyph::HEMI), "HeMi apps", on, hemi.len(), !q.is_empty(), cx);
+                    out = out.child(head);
+                    if open {
                         for item in hemi {
-                            if Self::choice_card(
-                                ui,
+                            let on = self.plan.has(item.id);
+                            out = out.child(Self::choice_card(
+                                SharedString::from(format!("hemi-{}", item.id)),
                                 &p,
                                 Some(glyph::HEMI),
                                 item.name,
                                 item.line,
                                 &[],
-                                self.plan.has(item.id),
-                            ) {
-                                acts.push(Action::Pick(item.id, !self.plan.has(item.id)));
-                            }
+                                on,
+                                Self::on(cx, Action::Pick(item.id, !on)),
+                            ));
                         }
                     }
                 }
                 if !any {
-                    card(ui, &p, |ui| {
-                        row_layout(ui, 32.0, |ui| {
-                            ui.label(
-                                RichText::new(format!("No program fits “{}”.", self.search.trim()))
-                                    .size(13.0)
-                                    .color(p.text2),
-                            );
-                        });
-                    });
+                    out = out.child(card(&p).child(row(32.0).child(text(
+                        format!("No program fits “{}”.", self.search.trim()),
+                        13.0,
+                        p.text2,
+                    ))));
                 }
             }
-            Page::Windows => self.windows_page(ui, acts),
+            Page::Windows => out = out.child(self.windows_page(cx)),
             Page::Settings => {
-                intro(
-                    ui,
-                    "What the new PC gets from this one. Everything is put back in its place after the reinstall.",
-                );
-                self.backup_page(ui, acts);
+                out = out
+                    .child(intro(
+                        "What the new PC gets from this one. Everything is put back in its place after the reinstall.",
+                    ))
+                    .child(self.backup_page(window, cx));
             }
             Page::Folders => {
-                intro(
-                    ui,
+                out = out.child(intro(
                     "Your own folders to copy into the backup – they are put back in the same place on the new PC. Profile folders (Documents, Pictures…) go into the new user's profile.",
-                );
-                let mut remove = None;
+                ));
                 for (i, f) in self.plan.folders.iter().enumerate() {
-                    card(ui, &p, |ui| {
-                        row_layout(ui, 32.0, |ui| {
-                            Self::icon_tile(ui, &p, glyph::FOLDER, 28.0);
-                            ui.add_space(8.0);
-                            ui.label(
-                                RichText::new(crate::plan::show_folder(f))
-                                    .size(14.0)
-                                    .color(p.text),
-                            );
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if Btn::new("")
-                                    .icon(glyph::CLOSE)
-                                    .subtle()
-                                    .tip("Remove")
-                                    .show(ui, &p)
-                                    .clicked()
-                                {
-                                    remove = Some(i);
-                                }
-                            });
-                        });
-                    });
-                }
-                if let Some(i) = remove {
-                    acts.push(Action::RemoveFolder(i));
+                    out = out.child(
+                        card(&p).child(
+                            row(32.0)
+                                .child(Self::icon_tile(&p, glyph::FOLDER, 28.0))
+                                .child(ui::line(crate::plan::show_folder(f), 14.0, p.text).flex_1())
+                                .child(
+                                    Btn::new(("remove-folder", i), "")
+                                        .icon(glyph::CLOSE)
+                                        .subtle()
+                                        .tip("Remove")
+                                        .render(&p, Self::on(cx, Action::RemoveFolder(i))),
+                                ),
+                        ),
+                    );
                 }
                 if self.plan.folders.is_empty() {
-                    card(ui, &p, |ui| {
-                        row_layout(ui, 32.0, |ui| {
-                            ui.label(
-                                RichText::new("No folders – nothing extra is copied.")
-                                    .size(13.0)
-                                    .color(p.text2),
-                            );
-                        });
-                    });
+                    out = out.child(card(&p).child(
+                        row(32.0).child(text("No folders – nothing extra is copied.", 13.0, p.text2)),
+                    ));
                 }
-                ui.add_space(8.0);
-                if Btn::new("Add a folder…")
-                    .icon(glyph::FOLDER)
-                    .show(ui, &p)
-                    .clicked()
-                {
-                    acts.push(Action::AddFolder);
-                }
+                out = out.child(div().h(px(4.0))).child(
+                    row(32.0).child(
+                        Btn::new("add-folder", "Add a folder…")
+                            .icon(glyph::FOLDER)
+                            .render(&p, Self::on(cx, Action::AddFolder)),
+                    ),
+                );
             }
-            Page::Save => self.save_page(ui, acts),
+            Page::Save => out = out.child(self.save_page(window, cx)),
         }
+        out
     }
 
     /// The page "What changes in Windows": a starting point (recommended, like this PC, nothing), then the groups
     /// of single changes to fine-tune.
-    fn windows_page(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Action>) {
+    fn windows_page(&self, cx: &mut Context<Self>) -> Div {
         let p = self.p;
-        ui.add(egui::Label::new(RichText::new("Each change on its own. Pick a starting point, then open a group to fine-tune it.").size(13.0).color(p.text2)).wrap());
-        ui.add_space(10.0);
         let active = self.active_preset();
         let presets: Vec<(u8, &str, char, &str)> = [
             (0u8, "Recommended", glyph::LIKE, "What most people want: cleanup, privacy and updates on – the look of Windows stays as it comes."),
@@ -1856,62 +1925,52 @@ impl HeMiMizerApp {
         .into_iter()
         .filter(|(i, ..)| *i != 1 || self.wizard_backup)
         .collect();
-        ui.columns(presets.len(), |cols| {
-            for (col, (i, name, g, _)) in cols.iter_mut().zip(&presets) {
-                let on = active == Some(*i);
-                let resp = egui::Frame::new()
-                    .fill(if on {
+        let mut cards = div().w_full().flex().flex_row().gap(px(8.0));
+        for (i, name, g, _) in &presets {
+            let on = active == Some(*i);
+            cards = cards.child(
+                div()
+                    .id(("preset", *i as usize))
+                    .flex_1()
+                    .min_w_0()
+                    .bg(if on {
                         theme::mix(p.card, p.accent, 0.14)
                     } else {
                         p.card
                     })
-                    .stroke(Stroke::new(
-                        if on { 1.5 } else { 1.0 },
-                        if on { p.accent } else { p.card_stroke },
-                    ))
-                    .corner_radius(crate::widgets::CARD_RADIUS)
-                    .inner_margin(Margin::symmetric(12, 10))
-                    .show(col, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.vertical_centered(|ui| {
-                            ui.label(
-                                RichText::new(g.to_string())
-                                    .font(theme::icon(20.0))
-                                    .color(if on { p.accent_text } else { p.text2 }),
-                            );
-                            ui.add_space(2.0);
-                            ui.label(
-                                RichText::new(*name)
-                                    .font(theme::semibold(13.5))
-                                    .color(p.text),
-                            );
-                        });
-                    })
-                    .response
-                    .interact(egui::Sense::click());
-                if resp.hovered() {
-                    col.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    if !on {
-                        col.painter().rect_stroke(
-                            resp.rect,
-                            crate::widgets::CARD_RADIUS,
-                            Stroke::new(1.0, p.accent),
-                            egui::StrokeKind::Inside,
-                        );
-                    }
-                }
-                if resp.clicked() {
-                    acts.push(Action::Preset(*i));
-                }
-            }
-        });
-        ui.add_space(6.0);
+                    .border(px(if on { 1.5 } else { 1.0 }))
+                    .border_color(if on { p.accent } else { p.card_stroke })
+                    .rounded(px(ui::CARD_RADIUS))
+                    .px(px(12.0))
+                    .py(px(10.0))
+                    .cursor_pointer()
+                    .hover(move |s| s.border_color(p.accent))
+                    .on_click(Self::on(cx, Action::Preset(*i)))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(2.0))
+                    .child(ui::glyph_el(*g, 20.0, if on { p.accent_text } else { p.text2 }))
+                    .child(ui::semibold(name.to_string(), 13.5, p.text).truncate()),
+            );
+        }
         let explain = match active {
             Some(i) => presets.iter().find(|x| x.0 == i).map(|x| x.3).unwrap_or(""),
             None => "Your own choice – the groups below show what is on.",
         };
-        ui.add(egui::Label::new(RichText::new(explain).size(12.0).color(p.text3)).wrap());
-        ui.add_space(12.0);
+        let mut out = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(text(
+                "Each change on its own. Pick a starting point, then open a group to fine-tune it.",
+                13.0,
+                p.text2,
+            ))
+            .child(div().h(px(4.0)))
+            .child(cards)
+            .child(text(explain, 12.0, p.text3))
+            .child(div().h(px(6.0)));
 
         // the groups: the steps that are options, the single settings of tweaks.rs
         enum Row {
@@ -1966,7 +2025,9 @@ impl HeMiMizerApp {
                 .iter()
                 .filter(|r| self.plan.windows_on(id_of(r)))
                 .count();
-            if self.fold_head(ui, Some(icon), title, on, rows.len(), false, acts) {
+            let (head, open) = self.fold_head(Some(icon), title, on, rows.len(), false, cx);
+            out = out.child(head);
+            if open {
                 for r in &rows {
                     let id = id_of(r);
                     let (name, detail, tags) = match r {
@@ -1982,14 +2043,22 @@ impl HeMiMizerApp {
                         }
                     };
                     let on = self.plan.windows_on(id);
-                    if Self::choice_card(ui, &p, None, name, &detail, &tags, on) {
-                        acts.push(Action::WinOpt(id, !on));
-                    }
+                    out = out.child(Self::choice_card(
+                        SharedString::from(format!("win-{id}")),
+                        &p,
+                        None,
+                        name,
+                        &detail,
+                        &tags,
+                        on,
+                        Self::on(cx, Action::WinOpt(id, !on)),
+                    ));
                 }
-                ui.add_space(4.0);
+                out = out.child(div().h(px(2.0)));
             }
-            ui.add_space(4.0);
+            out = out.child(div().h(px(2.0)));
         }
+        out
     }
 
     /// Shown in the part "Take along" only when the program it belongs to was chosen: (part of config.rs, catalog id).
@@ -2071,83 +2140,66 @@ impl HeMiMizerApp {
         }
     }
 
+    /// The state of one thing in a running list: done, failed, running or waiting.
+    fn state_mark(p: &Palette, state: Option<&Result<String, String>>, running: bool) -> AnyElement {
+        match state {
+            Some(Ok(_)) => ui::glyph_el(glyph::COMPLETED, 16.0, p.success).into_any_element(),
+            Some(Err(_)) => ui::glyph_el(glyph::ERROR, 16.0, p.critical).into_any_element(),
+            None if running => div().child(ui::spinner(p, 16.0)).into_any_element(),
+            None => div().w(px(16.0)).into_any_element(),
+        }
+    }
+
     /// What the backup takes – before it: Windows and the programs chosen, with switches; while it runs: its state.
-    fn backup_page(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Action>) {
+    fn backup_page(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.p;
         let running = matches!(self.phase, Phase::BackingUp | Phase::BackedUp);
+        let mut out = div().flex().flex_col().gap(px(6.0));
         if running {
-            section(ui, &p, tr("What is backed up", "Co se zálohuje"));
+            out = out.child(section(&p, tr("What is backed up", "Co se zálohuje")));
             for (i, item) in self.backup_items.iter().enumerate() {
                 if !self.backup_on[i] {
                     continue;
                 }
-                card(ui, &p, |ui| {
-                    row_layout(ui, 36.0, |ui| {
-                        let state = &self.backup_done[i];
-                        match state {
-                            Some(Ok(_)) => {
-                                ui.label(
-                                    RichText::new(glyph::COMPLETED.to_string())
-                                        .font(theme::icon(16.0))
-                                        .color(p.success),
-                                );
-                            }
-                            Some(Err(_)) => {
-                                ui.label(
-                                    RichText::new(glyph::ERROR.to_string())
-                                        .font(theme::icon(16.0))
-                                        .color(p.critical),
-                                );
-                            }
-                            None if self.backup_now == Some(i) => {
-                                ui.add(egui::Spinner::new().size(16.0).color(p.accent_text));
-                            }
-                            None => {
-                                ui.add_space(20.0);
-                            }
-                        }
-                        ui.add_space(6.0);
-                        let detail = match state {
-                            Some(Ok(t)) | Some(Err(t)) => {
-                                t.lines().next().unwrap_or("").to_string()
-                            }
-                            None if self.backup_now == Some(i) => self.backup_log.clone(),
-                            None => String::new(),
-                        };
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 1.0;
-                            ui.add_space(if detail.is_empty() { 8.0 } else { 0.0 });
-                            ui.label(RichText::new(item.name).size(14.0).color(p.text));
-                            if !detail.is_empty() {
-                                let color = if matches!(state, Some(Err(_))) {
-                                    p.critical
-                                } else {
-                                    p.text2
-                                };
-                                ui.add(
-                                    egui::Label::new(RichText::new(detail).size(12.0).color(color))
-                                        .wrap(),
-                                );
-                            }
-                        });
-                        // the OC profile cannot be read from Adrenalin: the file exported there is chosen here
-                        if item.id == "oc" && matches!(state, Some(Err(_))) {
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if Btn::new("")
-                                    .icon(glyph::OPEN_FILE)
-                                    .subtle()
-                                    .tip("Choose the exported profile (.xml)")
-                                    .show(ui, &p)
-                                    .clicked()
-                                {
-                                    acts.push(Action::PickOc(i));
-                                }
-                            });
-                        }
-                    });
-                });
+                let state = &self.backup_done[i];
+                let now = self.backup_now == Some(i);
+                let detail = match state {
+                    Some(Ok(t)) | Some(Err(t)) => t.lines().next().unwrap_or("").to_string(),
+                    None if now => self.backup_log.clone(),
+                    None => String::new(),
+                };
+                let color = if matches!(state, Some(Err(_))) {
+                    p.critical
+                } else {
+                    p.text2
+                };
+                out = out.child(
+                    card(&p).child(
+                        row(36.0)
+                            .child(Self::state_mark(&p, state.as_ref(), now))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(1.0))
+                                    .child(text(item.name, 14.0, p.text))
+                                    .when(!detail.is_empty(), |d| d.child(text(detail, 12.0, color))),
+                            )
+                            // the OC profile cannot be read from Adrenalin: the file exported there is chosen here
+                            .when(item.id == "oc" && matches!(state, Some(Err(_))), |d| {
+                                d.child(
+                                    Btn::new(("pick-oc", i), "")
+                                        .icon(glyph::OPEN_FILE)
+                                        .subtle()
+                                        .tip("Choose the exported profile (.xml)")
+                                        .render(&p, Self::on(cx, Action::PickOc(i))),
+                                )
+                            }),
+                    ),
+                );
             }
-            ui.add_space(6.0);
             let where_ = format!(
                 "{} {}",
                 tr("Into", "Do"),
@@ -2156,74 +2208,57 @@ impl HeMiMizerApp {
                     .map(|d| d.display().to_string())
                     .unwrap_or_default()
             );
-            ui.label(RichText::new(where_).size(12.0).color(p.text3));
+            out = out.child(text(where_, 12.0, p.text3));
             if let Some(r) = &self.sealed {
-                ui.add_space(10.0);
-                match r {
-                    Ok(t) => info_bar(
-                        ui,
-                        &p,
-                        Tone::Success,
-                        &format!("Protected with the password: {t}"),
-                        None,
-                    ),
+                out = out.child(div().h(px(4.0))).child(match r {
+                    Ok(t) => info_bar(&p, Tone::Success, &format!("Protected with the password: {t}"), None),
                     Err(e) => info_bar(
-                        ui,
                         &p,
                         Tone::Critical,
                         &format!("Not encrypted – the backup is NOT protected: {e}"),
                         None,
                     ),
-                };
+                });
             }
             // at the end: one .zip is easier to move than the folder – asked, not done by itself
             if self.phase == Phase::BackedUp {
-                ui.add_space(14.0);
                 let state = self.pack.lock().unwrap().clone();
-                card(ui, &p, |ui| {
-                    row_layout(ui, 36.0, |ui| {
-                        Self::icon_tile(ui, &p, glyph::SAVE, 32.0);
-                        ui.add_space(8.0);
-                        let (title, line, color) = match &state {
-                            None => ("Pack it into one .zip?", "One file is easier to copy to another drive. HeMiMizer unpacks it by itself when the .zip is next to HeMiMizer.exe.".to_string(), p.text2),
-                            Some(None) => ("Packing…", String::new(), p.text2),
-                            Some(Some(Ok(t))) => ("Packed", t.clone(), p.text2),
-                            Some(Some(Err(e))) => ("Not packed", e.clone(), p.critical),
-                        };
-                        let w = (ui.available_width() - 150.0).max(80.0);
-                        ui.allocate_ui_with_layout(
-                            vec2(w, 36.0),
-                            Layout::top_down(Align::Min),
-                            |ui| {
-                                ui.spacing_mut().item_spacing.y = 1.0;
-                                ui.label(RichText::new(title).size(14.0).color(p.text));
-                                if !line.is_empty() {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(line).size(12.0).color(color),
-                                        )
-                                        .wrap(),
-                                    );
-                                }
-                            },
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| match &state {
-                            Some(None) => {
-                                ui.add(egui::Spinner::new().size(16.0).color(p.accent_text));
-                            }
-                            Some(Some(Ok(_))) => {}
-                            _ => {
-                                if Btn::new("Pack into .zip").show(ui, &p).clicked() {
-                                    acts.push(Action::Pack);
-                                }
-                            }
-                        });
-                    });
-                });
+                let (title, line, color) = match &state {
+                    None => ("Pack it into one .zip?", "One file is easier to copy to another drive. HeMiMizer unpacks it by itself when the .zip is next to HeMiMizer.exe.".to_string(), p.text2),
+                    Some(None) => ("Packing…", String::new(), p.text2),
+                    Some(Some(Ok(t))) => ("Packed", t.clone(), p.text2),
+                    Some(Some(Err(e))) => ("Not packed", e.clone(), p.critical),
+                };
+                let end: Option<AnyElement> = match &state {
+                    Some(None) => Some(div().child(ui::spinner(&p, 16.0)).into_any_element()),
+                    Some(Some(Ok(_))) => None,
+                    _ => Some(
+                        Btn::new("pack", "Pack into .zip")
+                            .render(&p, Self::on(cx, Action::Pack))
+                            .into_any_element(),
+                    ),
+                };
+                out = out.child(div().h(px(8.0))).child(
+                    card(&p).child(
+                        row(36.0)
+                            .child(Self::icon_tile(&p, glyph::SAVE, 32.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(1.0))
+                                    .child(text(title, 14.0, p.text))
+                                    .when(!line.is_empty(), |d| d.child(text(line, 12.0, color))),
+                            )
+                            .when_some(end, |d, e| d.child(e)),
+                    ),
+                );
             }
-            return;
+            return out;
         }
-        let row = |this: &Self, ui: &mut egui::Ui, i: usize, acts: &mut Vec<Action>| {
+        let item_card = |this: &Self, i: usize, cx: &mut Context<Self>| {
             let item = &this.backup_items[i];
             let mut tags: Vec<(String, Color32)> = Vec::new();
             let detail = if item.id == "drives" {
@@ -2250,17 +2285,16 @@ impl HeMiMizerApp {
             } else {
                 Self::part_detail(item.id).to_string()
             };
-            if Self::choice_card(
-                ui,
+            Self::choice_card(
+                SharedString::from(format!("take-{}", item.id)),
                 &p,
                 Some(Self::backup_glyph(item.id)),
                 item.name,
                 &detail,
                 &tags,
                 this.backup_on[i],
-            ) {
-                acts.push(Action::ToggleBackup(i));
-            }
+                Self::on(cx, Action::ToggleBackup(i)),
+            )
         };
         let windows: Vec<usize> = (0..self.backup_items.len())
             .filter(|&i| {
@@ -2275,83 +2309,92 @@ impl HeMiMizerApp {
             })
             .collect();
         let on = |v: &[usize]| v.iter().filter(|&&i| self.backup_on[i]).count();
-        if self.fold_head(
-            ui,
+        let (head, open) = self.fold_head(
             Some(glyph::WINDOWS),
             "Windows",
             on(&windows),
             windows.len(),
             false,
-            acts,
-        ) {
+            cx,
+        );
+        out = out.child(head);
+        if open {
             for i in &windows {
-                row(self, ui, *i, acts);
+                out = out.child(item_card(self, *i, cx));
             }
         }
-        ui.add_space(8.0);
-        if self.fold_head(
-            ui,
+        out = out.child(div().h(px(4.0)));
+        let (head, open) = self.fold_head(
             Some(glyph::APPS),
             "Your programs",
             on(&programs),
             programs.len(),
             false,
-            acts,
-        ) {
+            cx,
+        );
+        out = out.child(head);
+        if open {
             if programs.is_empty() {
-                card(ui, &p, |ui| {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new("None of the programs you chose keeps settings HeMiMizer can take along – browsers, chat and game launchers bring them back when you sign in.")
-                                .size(13.0)
-                                .color(p.text2),
-                        )
-                        .wrap(),
-                    );
-                });
+                out = out.child(card(&p).child(text(
+                    "None of the programs you chose keeps settings HeMiMizer can take along – browsers, chat and game launchers bring them back when you sign in.",
+                    13.0,
+                    p.text2,
+                )));
             }
             for i in &programs {
-                row(self, ui, *i, acts);
+                out = out.child(item_card(self, *i, cx));
             }
             // the programs chosen whose settings stay in their account
             let rest = crate::appdata::not_covered(&self.plan.apps);
             if !rest.is_empty() && !programs.is_empty() {
-                ui.add_space(2.0);
-                ui.add(
-                    egui::Label::new(RichText::new(format!("{} – their settings come back when you sign in, or they have none to take along.", rest.join(", "))).size(12.0).color(p.text3))
-                        .wrap(),
-                );
+                out = out.child(text(
+                    format!(
+                        "{} – their settings come back when you sign in, or they have none to take along.",
+                        rest.join(", ")
+                    ),
+                    12.0,
+                    p.text3,
+                ));
             }
         }
+        out
     }
 
     /// A tile of the summary: an icon, a big number, what it counts.
-    fn tile(ui: &mut egui::Ui, p: &Palette, g: char, n: usize, label: &str) {
-        egui::Frame::new()
-            .fill(p.card)
-            .stroke(Stroke::new(1.0, p.card_stroke))
-            .corner_radius(crate::widgets::CARD_RADIUS)
-            .inner_margin(Margin::symmetric(12, 10))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    Self::icon_tile(ui, p, g, 30.0);
-                    ui.add_space(6.0);
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        ui.label(
-                            RichText::new(n.to_string())
-                                .font(theme::display(22.0))
-                                .color(p.text),
-                        );
-                        ui.label(RichText::new(label).size(12.0).color(p.text2));
-                    });
-                });
-            });
+    fn tile(p: &Palette, g: char, n: usize, label: &str) -> Div {
+        div()
+            .flex_1()
+            .min_w_0()
+            .bg(p.card)
+            .border_1()
+            .border_color(p.card_stroke)
+            .rounded(px(ui::CARD_RADIUS))
+            .px(px(12.0))
+            .py(px(10.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(10.0))
+            .child(Self::icon_tile(p, g, 30.0))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .font_family(theme::fonts().display)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(22.0))
+                            .text_color(p.text)
+                            .child(n.to_string()),
+                    )
+                    .child(ui::line(label.to_string(), 12.0, p.text2)),
+            )
     }
 
     /// The last page: a summary, where the backup goes (before a backup), the name of the PC, the list to install.
-    fn save_page(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Action>) {
+    fn save_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         use crate::catalog::{self, Group};
         let p = self.p;
         let items: Vec<&'static catalog::Item> = self
@@ -2389,229 +2432,192 @@ impl HeMiMizerApp {
                 "Taken along",
             ));
         }
-        ui.columns(tiles.len(), |cols| {
-            for (col, (g, n, label)) in cols.iter_mut().zip(&tiles) {
-                Self::tile(col, &p, *g, *n, label);
-            }
-        });
-        ui.add_space(14.0);
+        let mut tile_row = div().w_full().flex().flex_row().gap(px(8.0));
+        for (g, n, label) in &tiles {
+            tile_row = tile_row.child(Self::tile(&p, *g, *n, label));
+        }
+        let mut out = div().flex().flex_col().gap(px(6.0)).child(tile_row).child(div().h(px(8.0)));
+        let note = |s: &str, c: Color32| text(s.to_string(), 12.0, c);
         if self.wizard_backup {
-            section(ui, &p, "Save to");
-            card(ui, &p, |ui| {
-                ui.add(egui::Label::new(RichText::new("The backup and HeMiMizer itself go into this folder – a USB stick or a network drive is best. Start HeMiMizer from there after reinstalling.").size(12.0).color(p.text2)).wrap());
-                ui.add_space(6.0);
-                if Self::path_row(ui, &p, &mut self.save_to, "Folder") {
-                    acts.push(Action::BrowseSaveTo);
-                }
-            });
-            ui.add_space(14.0);
-            section(ui, &p, "Installers");
-            if Self::choice_card(
-                ui,
-                &p,
-                Some(glyph::DOWNLOAD),
-                "Download all installers now",
-                "The new PC then installs everything without the internet (needs more space)",
-                &[],
-                self.plan.offline,
-            ) {
-                acts.push(Action::Offline(!self.plan.offline));
-            }
-            ui.add_space(14.0);
-            section(ui, &p, "Password");
-            card(ui, &p, |ui| {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new("Encrypts your settings, Wi-Fi passwords, program settings and your folders (AES-256). HeMiMizer asks for it on the new PC. Empty: not protected.")
-                            .size(12.0)
-                            .color(p.text2),
-                    )
-                    .wrap(),
+            let save_to = self.save_to.clone();
+            let path = self.path_row("save_to", &save_to, "Folder", Action::BrowseSaveTo, window, cx);
+            let pw = self.field("seal_pw", "", "Password", true, true, window, cx);
+            let pw2 = self.field("seal_pw2", "", "The same once more", true, true, window, cx);
+            out = out
+                .child(section(&p, "Save to"))
+                .child(
+                    card(&p).child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .child(note("The backup and HeMiMizer itself go into this folder – a USB stick or a network drive is best. Start HeMiMizer from there after reinstalling.", p.text2))
+                            .child(path),
+                    ),
+                )
+                .child(div().h(px(8.0)))
+                .child(section(&p, "Installers"))
+                .child(Self::choice_card(
+                    "offline",
+                    &p,
+                    Some(glyph::DOWNLOAD),
+                    "Download all installers now",
+                    "The new PC then installs everything without the internet (needs more space)",
+                    &[],
+                    self.plan.offline,
+                    Self::on(cx, Action::Offline(!self.plan.offline)),
+                ))
+                .child(div().h(px(8.0)))
+                .child(section(&p, "Password"))
+                .child(
+                    card(&p).child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .child(note("Encrypts your settings, Wi-Fi passwords, program settings and your folders (AES-256). HeMiMizer asks for it on the new PC. Empty: not protected.", p.text2))
+                            .child(pw)
+                            .child(pw2),
+                    ),
                 );
-                ui.add_space(6.0);
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.seal_pw)
-                        .password(true)
-                        .hint_text("Password")
-                        .desired_width(f32::INFINITY)
-                        .margin(vec2(8.0, 6.0)),
-                );
-                ui.add_space(4.0);
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.seal_pw2)
-                        .password(true)
-                        .hint_text("The same once more")
-                        .desired_width(f32::INFINITY)
-                        .margin(vec2(8.0, 6.0)),
-                );
-            });
             if self.seal_pw != self.seal_pw2 && !self.seal_pw2.is_empty() {
-                ui.label(
-                    RichText::new("The two passwords are not the same.")
-                        .size(12.0)
-                        .color(p.critical),
-                );
+                out = out.child(note("The two passwords are not the same.", p.critical));
             } else if self.wifi_on() && self.seal_pw.is_empty() {
-                ui.label(RichText::new("The Wi-Fi passwords go only into a protected backup – set a password, or leave out Wi-Fi networks on the Take along page.").size(12.0).color(p.caution));
+                out = out.child(note("The Wi-Fi passwords go only into a protected backup – set a password, or leave out Wi-Fi networks on the Take along page.", p.caution));
             } else if self.logins_on() && self.seal_pw.is_empty() {
-                ui.label(
-                    RichText::new("Without a password the backup is readable by anyone who has it – it contains saved logins (network drives, FileZilla, WinSCP, PuTTY, Thunderbird or Git).")
-                        .size(12.0)
-                        .color(p.caution),
-                );
+                out = out.child(note("Without a password the backup is readable by anyone who has it – it contains saved logins (network drives, FileZilla, WinSCP, PuTTY, Thunderbird or Git).", p.caution));
             } else if !self.seal_pw.is_empty() {
-                ui.label(
-                    RichText::new(
-                        "Keep the password safe – without it the backup cannot be opened.",
-                    )
-                    .size(12.0)
-                    .color(p.text3),
-                );
+                out = out.child(note("Keep the password safe – without it the backup cannot be opened.", p.text3));
             }
-            ui.add_space(14.0);
+            out = out.child(div().h(px(8.0)));
         }
-        section(ui, &p, "PC name");
-        card(ui, &p, |ui| {
-            row_layout(ui, 36.0, |ui| {
-                ui.vertical(|ui| {
-                    ui.label(RichText::new("New name").size(14.0).color(p.text));
-                    ui.label(RichText::new("Empty: Windows keeps its name. Letters, digits and hyphens, at most 15.").size(12.0).color(p.text2));
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.plan.pc_name)
-                            .hint_text("e.g. HOME-PC")
-                            .desired_width(200.0)
-                            .margin(vec2(8.0, 6.0)),
-                    );
-                });
-            });
-        });
+        let pc_name = self.plan.pc_name.clone();
+        let name_field = self.field("pc_name", &pc_name, "e.g. HOME-PC", false, true, window, cx);
+        out = out.child(section(&p, "PC name")).child(
+            card(&p).child(
+                row(36.0)
+                    .child(two_lines(
+                        &p,
+                        "New name",
+                        "Empty: Windows keeps its name. Letters, digits and hyphens, at most 15.",
+                    ))
+                    .child(name_field.w(px(200.0)).flex_none()),
+            ),
+        );
         if !crate::plan::valid_pc_name(&self.plan.pc_name) {
-            ui.label(
-                RichText::new("This name cannot be used.")
-                    .size(12.0)
-                    .color(p.critical),
-            );
+            out = out.child(note("This name cannot be used.", p.critical));
         }
-        ui.add_space(14.0);
-        section(ui, &p, "To install");
+        out = out.child(div().h(px(8.0))).child(section(&p, "To install"));
         if items.is_empty() {
-            card(ui, &p, |ui| {
-                ui.label(
-                    RichText::new("Nothing – only Windows settings.")
-                        .size(13.0)
-                        .color(p.text2),
-                );
-            });
+            out = out.child(card(&p).child(text("Nothing – only Windows settings.", 13.0, p.text2)));
         } else {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                for i in &items {
-                    egui::Frame::new()
-                        .fill(p.card)
-                        .stroke(Stroke::new(1.0, p.card_stroke))
-                        .corner_radius(12)
-                        .inner_margin(Margin::symmetric(10, 4))
-                        .show(ui, |ui| {
-                            ui.label(RichText::new(i.name).size(12.5).color(p.text));
-                        });
-                }
-            });
+            out = out.child(div().w_full().flex().flex_row().flex_wrap().gap(px(6.0)).children(
+                items.iter().map(|i| {
+                    div()
+                        .bg(p.card)
+                        .border_1()
+                        .border_color(p.card_stroke)
+                        .rounded(px(12.0))
+                        .px(px(10.0))
+                        .py(px(4.0))
+                        .child(text(i.name, 12.5, p.text))
+                }),
+            ));
         }
         if !self.plan.licensed().is_empty() {
-            ui.add_space(8.0);
             let names: Vec<&str> = self.plan.licensed().iter().map(|i| i.name).collect();
-            ui.add(egui::Label::new(RichText::new(format!("The license terms of {} are shown during setup, before they are installed.", names.join(", "))).size(12.0).color(p.text3)).wrap());
+            out = out.child(div().h(px(2.0))).child(note(
+                &format!(
+                    "The license terms of {} are shown during setup, before they are installed.",
+                    names.join(", ")
+                ),
+                p.text3,
+            ));
         }
         // where each new program goes: only what is ticked here is done
         let progs = crate::shortcuts::programs(&self.plan);
         if !progs.is_empty() {
-            ui.add_space(14.0);
-            section(ui, &p, "Shortcuts and startup");
-            ui.add(
-                egui::Label::new(
-                    RichText::new("Where the new programs go. Desktop not ticked: the shortcut its installer puts there is removed. Start with Windows not ticked: it does not start by itself.")
-                        .size(12.0)
-                        .color(p.text2),
-                )
-                .wrap(),
+            let cell = |d: Div| d.w(px(86.0)).flex_none().flex().justify_center();
+            let mut grid = div().flex().flex_col().gap(px(8.0)).child(
+                row(20.0)
+                    .gap(px(0.0))
+                    .child(note("Program", p.text2).flex_1())
+                    .children(["Desktop", "Start", "Taskbar", "With Windows"].map(|h| cell(div()).child(note(h, p.text2)))),
             );
-            ui.add_space(6.0);
-            let plan = &mut self.plan;
-            card(ui, &p, |ui| {
-                egui::Grid::new("shortcuts")
-                    .num_columns(5)
-                    .spacing(vec2(22.0, 8.0))
-                    .min_col_width(64.0)
-                    .show(ui, |ui| {
-                        ui.label(RichText::new("Program").size(12.0).color(p.text2));
-                        for h in ["Desktop", "Start", "Taskbar", "With Windows"] {
-                            ui.label(RichText::new(h).size(12.0).color(p.text2));
-                        }
-                        ui.end_row();
-                        for item in &progs {
-                            ui.label(RichText::new(item.name).size(13.0).color(p.text));
-                            for list in [&mut plan.desktop, &mut plan.start_pins, &mut plan.taskbar]
-                            {
-                                let on = crate::plan::in_list(list, item.id);
-                                if Self::check(ui, &p, on) {
-                                    crate::plan::set_in_list(list, item.id, !on);
-                                }
-                            }
-                            if crate::shortcuts::can_start(item.id) {
-                                let on = crate::plan::in_list(&plan.startup, item.id);
-                                if Self::check(ui, &p, on) {
-                                    crate::plan::set_in_list(&mut plan.startup, item.id, !on);
-                                }
-                            } else {
-                                ui.label(RichText::new("–").size(13.0).color(p.text3))
-                                    .on_hover_text("It does not start with Windows by itself");
-                            }
-                            ui.end_row();
-                        }
-                    });
-            });
+            for item in &progs {
+                let plan = &self.plan;
+                let mut line = row(24.0).gap(px(0.0)).child(ui::line(item.name, 13.0, p.text).flex_1());
+                for (k, list) in [&plan.desktop, &plan.start_pins, &plan.taskbar].into_iter().enumerate() {
+                    let on = crate::plan::in_list(list, item.id);
+                    line = line.child(cell(div()).child(Self::check(
+                        (SharedString::from(format!("sc-{}", item.id)), k),
+                        &p,
+                        on,
+                        Self::on(cx, Action::Shortcut(k as u8, item.id, !on)),
+                    )));
+                }
+                if crate::shortcuts::can_start(item.id) {
+                    let on = crate::plan::in_list(&plan.startup, item.id);
+                    line = line.child(cell(div()).child(Self::check(
+                        (SharedString::from(format!("sc-{}", item.id)), 3),
+                        &p,
+                        on,
+                        Self::on(cx, Action::Shortcut(3, item.id, !on)),
+                    )));
+                } else {
+                    line = line.child(
+                        cell(div()).child(
+                            div()
+                                .id(SharedString::from(format!("no-start-{}", item.id)))
+                                .child(text("–", 13.0, p.text3))
+                                .tooltip(|window, cx| {
+                                    Tooltip::new("It does not start with Windows by itself").build(window, cx)
+                                }),
+                        ),
+                    );
+                }
+                grid = grid.child(line);
+            }
+            out = out
+                .child(div().h(px(8.0)))
+                .child(section(&p, "Shortcuts and startup"))
+                .child(note("Where the new programs go. Desktop not ticked: the shortcut its installer puts there is removed. Start with Windows not ticked: it does not start by itself.", p.text2))
+                .child(card(&p).child(grid));
         }
+        out
     }
 
-    /// A small tick box (true when clicked).
-    fn check(ui: &mut egui::Ui, p: &Palette, on: bool) -> bool {
-        let (rect, resp) = ui.allocate_exact_size(vec2(20.0, 20.0), egui::Sense::click());
-        let fill = if on { p.accent } else { p.card };
-        let stroke = if on {
-            p.accent
-        } else if resp.hovered() {
-            p.text2
-        } else {
-            p.text3
-        };
-        ui.painter().rect(
-            rect,
-            4.0,
-            fill,
-            Stroke::new(1.0, stroke),
-            egui::StrokeKind::Inside,
-        );
-        if on {
-            ui.painter().text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                glyph::CHECK.to_string(),
-                theme::icon(12.0),
-                p.on_accent,
-            );
-        }
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        resp.clicked()
+    /// A small tick box.
+    fn check(
+        id: impl Into<ElementId>,
+        p: &Palette,
+        on: bool,
+        click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Stateful<Div> {
+        let p = *p;
+        div()
+            .id(id)
+            .flex_none()
+            .size(px(20.0))
+            .rounded(px(4.0))
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(on, |d| d.bg(p.accent).child(ui::glyph_el(glyph::CHECK, 12.0, p.on_accent)))
+            .when(!on, |d| {
+                d.bg(p.card)
+                    .border_1()
+                    .border_color(p.text3)
+                    .hover(move |s| s.border_color(p.text2))
+            })
+            .on_click(click)
     }
 
     /// Before the run: the license terms of the programs, the installers of the drivers, the password of the NAS, Run.
-    fn start_page(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Action>) {
+    fn start_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.p;
-        let (tone, text) = if self.offline > 0 {
+        let (tone, msg) = if self.offline > 0 {
             (
                 Tone::Success,
                 tr(
@@ -2623,8 +2629,12 @@ impl HeMiMizerApp {
         } else {
             (Tone::Caution, tr("No installers from a backup – the programs are downloaded after the internet is connected.", "Žádné instalační programy ze zálohy – programy se stáhnou po připojení k internetu.").to_string())
         };
-        info_bar(ui, &p, tone, &text, None);
-        ui.add_space(10.0);
+        let mut out = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(info_bar(&p, tone, &msg, None))
+            .child(div().h(px(4.0)));
         // the overview: what the run will do, step by step (nothing else is done)
         if self
             .overview
@@ -2644,97 +2654,87 @@ impl HeMiMizerApp {
             .as_ref()
             .map(|(_, t)| t.clone())
             .unwrap_or_default();
-        if self.fold_head(
-            ui,
+        let (head, open) = self.fold_head(
             Some(glyph::INFO),
             "What HeMiMizer will do",
             todo.len(),
             todo.len(),
             false,
-            acts,
-        ) {
-            card(ui, &p, |ui| {
-                for (n, &i) in todo.iter().enumerate() {
-                    let s = &self.steps[i];
-                    ui.horizontal_top(|ui| {
-                        ui.add_sized(
-                            vec2(22.0, 16.0),
-                            egui::Label::new(
-                                RichText::new(format!("{}.", n + 1))
-                                    .size(12.5)
-                                    .color(p.text3),
-                            ),
-                        );
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 0.0;
-                            ui.label(RichText::new(s.title()).size(13.0).color(p.text));
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(tr(s.detail.0, s.detail.1))
-                                        .size(11.5)
-                                        .color(p.text2),
-                                )
-                                .wrap(),
-                            );
-                        });
-                    });
-                    ui.add_space(3.0);
-                }
-            });
-            ui.add_space(10.0);
+            cx,
+        );
+        out = out.child(head);
+        if open {
+            let mut list = div().flex().flex_col().gap(px(3.0));
+            for (n, &i) in todo.iter().enumerate() {
+                let s = &self.steps[i];
+                list = list.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_start()
+                        .child(text(format!("{}.", n + 1), 12.5, p.text3).w(px(22.0)).flex_none())
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(text(s.title(), 13.0, p.text))
+                                .child(text(tr(s.detail.0, s.detail.1), 11.5, p.text2)),
+                        ),
+                );
+            }
+            out = out.child(card(&p).child(list)).child(div().h(px(4.0)));
         }
         let licensed = self.plan.licensed();
         if !licensed.is_empty() {
-            section(ui, &p, "License terms");
-            ui.add(egui::Label::new(RichText::new("These programs have their own license terms. HeMiMizer installs them only when you accept them – or leave them out.").size(12.0).color(p.text2)).wrap());
-            ui.add_space(6.0);
-            for item in &licensed {
-                card(ui, &p, |ui| {
-                    row_layout(ui, 30.0, |ui| {
-                        ui.label(RichText::new(item.name).size(14.0).color(p.text));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if Btn::new("License terms")
-                                .icon(glyph::OPEN_LINK)
-                                .subtle()
-                                .show(ui, &p)
-                                .clicked()
-                            {
-                                acts.push(Action::Open(item.license.to_string()));
-                            }
-                        });
-                    });
-                });
+            out = out
+                .child(section(&p, "License terms"))
+                .child(text("These programs have their own license terms. HeMiMizer installs them only when you accept them – or leave them out.", 12.0, p.text2));
+            for (k, item) in licensed.iter().enumerate() {
+                out = out.child(
+                    card(&p).child(
+                        row(30.0)
+                            .child(text(item.name, 14.0, p.text).flex_1())
+                            .child(
+                                Btn::new(("license", k), "License terms")
+                                    .icon(glyph::OPEN_LINK)
+                                    .subtle()
+                                    .render(&p, Self::on(cx, Action::Open(item.license.to_string()))),
+                            ),
+                    ),
+                );
             }
-            ui.add_space(6.0);
-            if Self::choice_card(
-                ui,
+            out = out.child(Self::choice_card(
+                "accept",
                 &p,
                 None,
                 "I accept the license terms of all programs above",
                 "Needed to install them",
                 &[],
                 self.plan.accepted,
-            ) {
-                acts.push(Action::Accept(!self.plan.accepted));
+                Self::on(cx, Action::Accept(!self.plan.accepted)),
+            ));
+            if !self.plan.accepted {
+                out = out.child(
+                    row(32.0).child(
+                        Btn::new("leave-out", "Leave them out").render(&p, Self::on(cx, Action::DropLicensed)),
+                    ),
+                );
             }
-            ui.add_space(4.0);
-            if !self.plan.accepted && Btn::new("Leave them out").show(ui, &p).clicked() {
-                acts.push(Action::DropLicensed);
-            }
-            ui.add_space(14.0);
+            out = out.child(div().h(px(8.0)));
         }
         if self.plan.has("amd-chipset")
             || self.plan.has("amd-gpu")
             || !self.driver_paths.iter().all(|d| d.is_empty())
         {
-            section(
-                ui,
+            out = out.child(section(
                 &p,
                 tr(
                     "AMD drivers (offline, right after the network drives)",
                     "Ovladače AMD (offline, hned po síťových discích)",
                 ),
-            );
+            ));
             let labels = [
                 tr("AMD chipset driver", "Ovladač čipsetu AMD"),
                 tr(
@@ -2743,81 +2743,70 @@ impl HeMiMizerApp {
                 ),
             ];
             for (i, label) in labels.iter().enumerate() {
-                card(ui, &p, |ui| {
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(*label)
-                            .font(theme::semibold(14.0))
-                            .color(p.text),
-                    );
-                    ui.add_space(8.0);
-                    if Self::path_row(
-                        ui,
-                        &p,
-                        &mut self.driver_paths[i],
-                        tr("Empty = skipped", "Prázdné = přeskočit"),
-                    ) {
-                        acts.push(Action::BrowseDriver(i));
-                    }
-                    ui.add_space(4.0);
-                });
+                let value = self.driver_paths[i].clone();
+                let path = self.path_row(
+                    &format!("drv{i}"),
+                    &value,
+                    tr("Empty = skipped", "Prázdné = přeskočit"),
+                    Action::BrowseDriver(i),
+                    window,
+                    cx,
+                );
+                out = out.child(
+                    card(&p).child(
+                        div()
+                            .py(px(4.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .child(ui::semibold(*label, 14.0, p.text))
+                            .child(path),
+                    ),
+                );
             }
-            ui.add_space(14.0);
+            out = out.child(div().h(px(8.0)));
         }
         if !self.passwords.is_empty() {
-            section(
-                ui,
+            out = out.child(section(
                 &p,
                 tr("Password for the network drives", "Heslo k síťovým diskům"),
-            );
-            for (server, user, pw) in self.passwords.iter_mut() {
-                let saved = programs::saved_user(server).is_some();
-                card(ui, &p, |ui| {
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(server.as_str())
-                            .font(theme::semibold(14.0))
-                            .color(p.text),
-                    );
-                    ui.add_space(8.0);
-                    ui.add(
-                        egui::TextEdit::singleline(user)
-                            .hint_text(tr("User", "Uživatel"))
-                            .desired_width(f32::INFINITY)
-                            .margin(vec2(8.0, 6.0)),
-                    );
-                    ui.add_space(6.0);
-                    let hint = if saved {
-                        tr(
-                            "Saved in Windows – may stay empty",
-                            "Uložené ve Windows – může zůstat prázdné",
-                        )
-                    } else {
-                        tr("Password", "Heslo")
-                    };
-                    let r = ui.add(
-                        egui::TextEdit::singleline(pw)
-                            .password(true)
-                            .hint_text(hint)
-                            .desired_width(f32::INFINITY)
-                            .margin(vec2(8.0, 6.0)),
-                    );
-                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        acts.push(Action::Start);
-                    }
-                    ui.add_space(4.0);
-                });
+            ));
+            for i in 0..self.passwords.len() {
+                let (server, user) = (self.passwords[i].0.clone(), self.passwords[i].1.clone());
+                let saved = programs::saved_user(&server).is_some();
+                let hint = if saved {
+                    tr(
+                        "Saved in Windows – may stay empty",
+                        "Uložené ve Windows – může zůstat prázdné",
+                    )
+                } else {
+                    tr("Password", "Heslo")
+                };
+                let user_field = self.field(&format!("pwuser{i}"), &user, tr("User", "Uživatel"), false, true, window, cx);
+                let pw_field = self.field(&format!("pwpass{i}"), "", hint, true, true, window, cx);
+                out = out.child(
+                    card(&p).child(
+                        div()
+                            .py(px(4.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .child(ui::semibold(server, 14.0, p.text))
+                            .child(user_field)
+                            .child(pw_field),
+                    ),
+                );
             }
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new(tr(
+            out = out.child(text(
+                tr(
                     "Windows saves it in Credential Manager; HeMiMizer does not keep it.",
                     "Windows ho uloží do Správce přihlašovacích údajů; HeMiMizer si ho nenechává.",
-                ))
-                .size(12.0)
-                .color(p.text3),
-            );
+                ),
+                12.0,
+                p.text3,
+            ));
         }
+        out
     }
 
     /// Run can start: no license terms to accept, or accepted.
@@ -2826,13 +2815,10 @@ impl HeMiMizerApp {
     }
 
     /// Downloads that failed: choose the files by hand, try again, or go on.
-    fn need_files_page(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Action>) {
+    fn need_files_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let p = self.p;
-        let Some(list) = self.need_files.as_mut() else {
-            return;
-        };
-        info_bar(
-            ui,
+        let list = self.need_files.clone()?;
+        let mut out = div().flex().flex_col().gap(px(6.0)).child(info_bar(
             &p,
             Tone::Caution,
             tr(
@@ -2840,142 +2826,133 @@ impl HeMiMizerApp {
                 "Tyto instalační programy se nepodařilo stáhnout.",
             ),
             None,
-        );
-        ui.add_space(8.0);
-        for (i, (_, name, err, path)) in list.iter_mut().enumerate() {
-            card(ui, &p, |ui| {
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(name.as_str())
-                        .font(theme::semibold(14.0))
-                        .color(p.text),
-                );
-                ui.add(
-                    egui::Label::new(RichText::new(err.as_str()).size(12.0).color(p.text2)).wrap(),
-                );
-                ui.add_space(6.0);
-                if Self::path_row(
-                    ui,
-                    &p,
-                    path,
-                    tr(
-                        "The installer downloaded by hand",
-                        "Instalační program stažený ručně",
-                    ),
-                ) {
-                    acts.push(Action::BrowseFile(i));
-                }
-                ui.add_space(4.0);
-            });
-        }
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            if Btn::new(tr("Try again", "Zkusit znovu"))
-                .icon(glyph::RESTART)
-                .show(ui, &p)
-                .clicked()
-            {
-                acts.push(Action::RetryDownloads);
-            }
-            let t = tr(
-                "Continue (without the empty ones)",
-                "Pokračovat (bez prázdných)",
+        ));
+        for (i, (_, name, err, path)) in list.iter().enumerate() {
+            let row_el = self.path_row(
+                &format!("need{i}"),
+                path,
+                tr(
+                    "The installer downloaded by hand",
+                    "Instalační program stažený ručně",
+                ),
+                Action::BrowseFile(i),
+                window,
+                cx,
             );
-            if Btn::new(t)
-                .icon(glyph::PLAY)
-                .accent()
-                .show(ui, &p)
-                .clicked()
-            {
-                acts.push(Action::ContinueDownloads);
-            }
-        });
-        ui.add_space(14.0);
+            out = out.child(
+                card(&p).child(
+                    div()
+                        .py(px(4.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(ui::semibold(name.clone(), 14.0, p.text))
+                        .child(text(err.clone(), 12.0, p.text2))
+                        .child(div().h(px(2.0)))
+                        .child(row_el),
+                ),
+            );
+        }
+        Some(
+            out.child(div().h(px(4.0))).child(
+                row(32.0)
+                    .child(
+                        Btn::new("retry-downloads", tr("Try again", "Zkusit znovu"))
+                            .icon(glyph::RESTART)
+                            .render(&p, Self::on(cx, Action::RetryDownloads)),
+                    )
+                    .child(
+                        Btn::new(
+                            "continue-downloads",
+                            tr("Continue (without the empty ones)", "Pokračovat (bez prázdných)"),
+                        )
+                        .icon(glyph::PLAY)
+                        .accent()
+                        .render(&p, Self::on(cx, Action::ContinueDownloads)),
+                    ),
+            ),
+        )
     }
 
     /// During the run: the step, out of how many, what it does; what failed so far.
-    fn progress_page(&self, ui: &mut egui::Ui) {
+    fn progress_page(&self) -> Div {
         let p = self.p;
         let total = self.chosen.len().max(1);
         let n = (self.done + 1).min(total);
-        card(ui, &p, |ui| {
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(18.0).color(p.accent_text));
-                ui.add_space(6.0);
-                let head = tr("Step {i} of {n}", "Krok {i} z {n}")
-                    .replace("{i}", &n.to_string())
-                    .replace("{n}", &total.to_string());
-                ui.label(
-                    RichText::new(head)
-                        .font(theme::semibold(14.0))
-                        .color(p.text2),
-                );
-            });
-            ui.add_space(6.0);
-            let title = self
-                .current
-                .map(|c| self.steps[c].title())
-                .unwrap_or(tr("Starting…", "Začínám…"));
-            ui.label(
-                RichText::new(title)
-                    .font(theme::display(22.0))
-                    .color(p.text),
-            );
-            ui.add_space(4.0);
-            let what = if self.log_line.is_empty() {
-                self.current
-                    .map(|c| self.steps[c].detail())
-                    .unwrap_or("")
-                    .to_string()
-            } else {
-                format!("{}…", self.log_line)
-            };
-            ui.add(egui::Label::new(RichText::new(what).size(13.0).color(p.text2)).wrap());
-            ui.add_space(12.0);
-            ui.add(
-                egui::ProgressBar::new(self.done as f32 / total as f32)
-                    .desired_height(6.0)
-                    .fill(p.accent)
-                    .corner_radius(3),
-            );
-            ui.add_space(6.0);
-        });
-        self.failure_list(ui);
+        let head = tr("Step {i} of {n}", "Krok {i} z {n}")
+            .replace("{i}", &n.to_string())
+            .replace("{n}", &total.to_string());
+        let title = self
+            .current
+            .map(|c| self.steps[c].title())
+            .unwrap_or(tr("Starting…", "Začínám…"));
+        let what = if self.log_line.is_empty() {
+            self.current
+                .map(|c| self.steps[c].detail())
+                .unwrap_or("")
+                .to_string()
+        } else {
+            format!("{}…", self.log_line)
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(
+                card(&p).child(
+                    div()
+                        .py(px(6.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(row(24.0).child(ui::spinner(&p, 18.0)).child(ui::semibold(head, 14.0, p.text2)))
+                        .child(
+                            div()
+                                .font_family(theme::fonts().display)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(22.0))
+                                .text_color(p.text)
+                                .child(title),
+                        )
+                        .child(text(what, 13.0, p.text2))
+                        .child(div().h(px(6.0)))
+                        .child(ui::progress(&p, self.done as f32 / total as f32)),
+                ),
+            )
+            .child(self.failure_list())
     }
 
-    fn failure_list(&self, ui: &mut egui::Ui) {
+    fn failure_list(&self) -> Div {
         let p = self.p;
+        let mut out = div().flex().flex_col().gap(px(6.0));
         if self.failures.is_empty() {
-            return;
+            return out;
         }
-        ui.add_space(14.0);
-        section(ui, &p, tr("Failed", "Selhalo"));
+        out = out.child(div().h(px(8.0))).child(section(&p, tr("Failed", "Selhalo")));
         for (title, err) in &self.failures {
-            card(ui, &p, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(glyph::ERROR.to_string())
-                            .font(theme::icon(16.0))
-                            .color(p.critical),
-                    );
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(title)
-                            .font(theme::semibold(14.0))
-                            .color(p.text),
-                    );
-                });
-                ui.add(egui::Label::new(RichText::new(err).size(12.0).color(p.text2)).wrap());
-            });
+            out = out.child(
+                card(&p).child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            row(24.0)
+                                .child(ui::glyph_el(glyph::ERROR, 16.0, p.critical))
+                                .child(ui::semibold(title.clone(), 14.0, p.text)),
+                        )
+                        .child(text(err.clone(), 12.0, p.text2)),
+                ),
+            );
         }
+        out
     }
 
     /// After the run: how it went, what failed, what is left to do by hand.
-    fn result_page(&self, ui: &mut egui::Ui, acts: &mut Vec<Action>) {
+    fn result_page(&self, cx: &mut Context<Self>) -> Div {
         let p = self.p;
         let total = self.chosen.len();
-        let (tone, text) = if self.restart_at.is_some() {
+        let (tone, msg) = if self.restart_at.is_some() {
             (
                 Tone::Caution,
                 tr(
@@ -3009,339 +2986,292 @@ impl HeMiMizerApp {
                 .replace("{n}", &total.to_string()),
             )
         };
-        info_bar(ui, &p, tone, &text, None);
-        self.failure_list(ui);
+        let mut out = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(info_bar(&p, tone, &msg, None))
+            .child(self.failure_list());
         if self.restart_at.is_some() {
-            return;
+            return out;
         }
-        ui.add_space(8.0);
         let bye = if steps::removes_data() {
             "When you press Done, HeMiMizer removes itself from this PC (HeMiMizer.exe is deleted at the next restart). Note what is left to do below first."
         } else {
             "When you press Done, HeMiMizer removes everything it put on this PC. It stays on its drive with the backup, for the next time."
         };
-        ui.add(egui::Label::new(RichText::new(bye).size(12.0).color(p.text3)).wrap());
-        ui.add_space(14.0);
-        section(ui, &p, tr("Left to do by hand", "Zbývá udělat ručně"));
+        out = out
+            .child(div().h(px(2.0)))
+            .child(text(bye, 12.0, p.text3))
+            .child(div().h(px(8.0)))
+            .child(section(&p, tr("Left to do by hand", "Zbývá udělat ručně")));
         // the default apps of the programs that were installed
         let apps = crate::catalog::default_apps(&self.plan);
         if !apps.is_empty() {
-            card(ui, &p, |ui| {
-                two_lines(
-                    ui,
-                    &p,
-                    "Default apps",
-                    "Windows does not let programs choose them – open each one and click Set default.",
-                );
-                ui.add_space(6.0);
-                ui.horizontal_wrapped(|ui| {
-                    for app in apps {
-                        if Btn::new(app).icon(glyph::OPEN_LINK).show(ui, &p).clicked() {
-                            acts.push(Action::DefaultApps(app));
-                        }
-                    }
-                });
-            });
+            out = out.child(
+                card(&p).child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(two_lines(
+                            &p,
+                            "Default apps",
+                            "Windows does not let programs choose them – open each one and click Set default.",
+                        ))
+                        .child(div().flex().flex_row().flex_wrap().gap(px(6.0)).children(
+                            apps.into_iter().enumerate().map(|(k, app)| {
+                                Btn::new(("default-app", k), app)
+                                    .icon(glyph::OPEN_LINK)
+                                    .render(&p, Self::on(cx, Action::DefaultApps(app)))
+                            }),
+                        )),
+                ),
+            );
         }
         for n in &self.notes {
-            card(ui, &p, |ui| {
-                row_layout(ui, 44.0, |ui| {
-                    ui.label(
-                        RichText::new(glyph::INFO.to_string())
-                            .font(theme::icon(16.0))
-                            .color(p.accent_text),
-                    );
-                    ui.add_space(6.0);
-                    ui.add(egui::Label::new(RichText::new(n).size(13.0).color(p.text)).wrap());
-                });
-            });
+            out = out.child(
+                card(&p).child(
+                    row(44.0)
+                        .child(ui::glyph_el(glyph::INFO, 16.0, p.accent_text))
+                        .child(text(n.clone(), 13.0, p.text).flex_1().min_w_0()),
+                ),
+            );
         }
+        out
     }
 
-    fn footer(&self, ui: &mut egui::Ui, acts: &mut Vec<Action>) {
+    fn footer(&self, cx: &mut Context<Self>) -> Div {
         let p = self.p;
+        let mut out = div().flex().flex_col().gap(px(8.0));
         if self.waiting_internet && self.phase == Phase::Running {
-            egui::Frame::new()
-                .fill(p.caution_bg)
-                .stroke(Stroke::new(1.0, p.caution))
-                .corner_radius(8)
-                .inner_margin(Margin { left: 14, right: 14, top: 10, bottom: 10 })
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    row_layout(ui, 40.0, |ui| {
-                        ui.add(egui::Spinner::new().size(20.0).color(p.caution));
-                        ui.add_space(8.0);
-                        two_lines(
-                            ui,
-                            &p,
-                            tr("Connect the PC to the internet", "Připoj PC k internetu"),
-                            tr("The drivers are installed. HeMiMizer goes on by itself as soon as the PC is online.", "Ovladače jsou nainstalované. HeMiMizer sám pokračuje, jakmile bude PC online."),
-                        );
-                    });
-                });
-            ui.add_space(8.0);
+            out = out.child(
+                div()
+                    .w_full()
+                    .bg(p.caution_bg)
+                    .border_1()
+                    .border_color(p.caution)
+                    .rounded(px(8.0))
+                    .px(px(14.0))
+                    .py(px(10.0))
+                    .child(
+                        row(40.0)
+                            .gap(px(12.0))
+                            .child(gpui_kit::component::spinner::Spinner::new().color(p.caution.into()))
+                            .child(two_lines(
+                                &p,
+                                tr("Connect the PC to the internet", "Připoj PC k internetu"),
+                                tr("The drivers are installed. HeMiMizer goes on by itself as soon as the PC is online.", "Ovladače jsou nainstalované. HeMiMizer sám pokračuje, jakmile bude PC online."),
+                            )),
+                    ),
+            );
         }
         if let Some(at) = self.restart_at {
             let left = at.saturating_duration_since(Instant::now()).as_secs();
-            egui::Frame::new()
-                .fill(p.caution_bg)
-                .stroke(Stroke::new(1.0, p.card_stroke))
-                .corner_radius(8)
-                .inner_margin(Margin {
-                    left: 14,
-                    right: 8,
-                    top: 6,
-                    bottom: 6,
-                })
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    row_layout(ui, 32.0, |ui| {
-                        ui.label(
-                            RichText::new(glyph::RESTART.to_string())
-                                .font(theme::icon(16.0))
-                                .color(p.caution),
-                        );
-                        ui.add_space(4.0);
-                        let t = tr(
-                            "The PC restarts in {s} s, then HeMiMizer continues.",
-                            "PC se restartuje za {s} s, pak HeMiMizer pokračuje.",
-                        )
-                        .replace("{s}", &left.to_string());
-                        ui.label(RichText::new(t).size(13.0).color(p.text));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if Btn::new(tr("Not now", "Teď ne")).show(ui, &p).clicked() {
-                                acts.push(Action::CancelRestart);
-                            }
-                            if Btn::new(tr("Restart now", "Restartovat hned"))
-                                .accent()
-                                .show(ui, &p)
-                                .clicked()
-                            {
-                                acts.push(Action::RestartNow);
-                            }
-                        });
-                    });
-                });
-            ui.add_space(8.0);
+            let t = tr(
+                "The PC restarts in {s} s, then HeMiMizer continues.",
+                "PC se restartuje za {s} s, pak HeMiMizer pokračuje.",
+            )
+            .replace("{s}", &left.to_string());
+            out = out.child(
+                div()
+                    .w_full()
+                    .bg(p.caution_bg)
+                    .border_1()
+                    .border_color(p.card_stroke)
+                    .rounded(px(8.0))
+                    .pl(px(14.0))
+                    .pr(px(8.0))
+                    .py(px(6.0))
+                    .child(
+                        row(32.0)
+                            .child(ui::glyph_el(glyph::RESTART, 16.0, p.caution))
+                            .child(text(t, 13.0, p.text).flex_1().min_w_0())
+                            .child(
+                                Btn::new("restart-now", tr("Restart now", "Restartovat hned"))
+                                    .accent()
+                                    .render(&p, Self::on(cx, Action::RestartNow)),
+                            )
+                            .child(
+                                Btn::new("restart-later", tr("Not now", "Teď ne"))
+                                    .render(&p, Self::on(cx, Action::CancelRestart)),
+                            ),
+                    ),
+            );
         }
-        ui.horizontal(|ui| {
-            ui.set_min_height(32.0);
-            // the log exists only in Debug builds
-            if cfg!(debug_assertions)
-                && matches!(self.phase, Phase::Running | Phase::Finished)
-                && Btn::new(tr("Log", "Záznam"))
-                    .subtle()
-                    .tip(tr(
-                        "What HeMiMizer did, step by step",
-                        "Co HeMiMizer dělal, krok po kroku",
-                    ))
-                    .show(ui, &p)
-                    .clicked()
-            {
-                acts.push(Action::OpenLog);
+        // the buttons on the right, the main one last (rightmost)
+        let mut right: Vec<Stateful<Div>> = Vec::new();
+        let btn = |id: &'static str, label: &str| Btn::new(id, label.to_string());
+        match self.phase {
+            Phase::Download => right.push(
+                btn("dl-start", "Download")
+                    .icon(glyph::DOWNLOAD)
+                    .accent()
+                    .enabled(self.dl.ready())
+                    .render(&p, Self::on(cx, Action::DlStart)),
+            ),
+            Phase::Iso => right.push(
+                btn("iso-make", "Make the ISO")
+                    .icon(glyph::DISC)
+                    .accent()
+                    .enabled(self.iso.ready())
+                    .render(&p, Self::on(cx, Action::IsoMake)),
+            ),
+            Phase::Usb => right.push(
+                btn("usb-make", "Make the stick")
+                    .icon(glyph::USB)
+                    .accent()
+                    .enabled(self.usb.ready())
+                    .render(&p, Self::on(cx, Action::UsbAsk)),
+            ),
+            Phase::Unlock => {
+                let busy = self
+                    .unlock
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|s| s.is_none());
+                right.push(
+                    btn("without-backup", "Without the backup")
+                        .enabled(!busy)
+                        .tip("Choose everything again in the wizard")
+                        .render(&p, Self::on(cx, Action::Go(Phase::Choose))),
+                );
+                right.push(btn("close", tr("Close", "Zavřít")).render(&p, Self::on(cx, Action::Quit)));
+                right.push(
+                    btn("unlock", "Open")
+                        .accent()
+                        .enabled(!busy && !self.unlock_pw.is_empty())
+                        .render(&p, Self::on(cx, Action::Unlock)),
+                );
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                match self.phase {
-                    Phase::Download => {
-                        if Btn::new("Download")
-                            .icon(glyph::DOWNLOAD)
-                            .accent()
-                            .enabled(self.dl.ready())
-                            .show(ui, &p)
-                            .clicked()
-                        {
-                            acts.push(Action::DlStart);
-                        }
-                    }
-                    Phase::Iso => {
-                        if Btn::new("Make the ISO")
-                            .icon(glyph::DISC)
-                            .accent()
-                            .enabled(self.iso.ready())
-                            .show(ui, &p)
-                            .clicked()
-                        {
-                            acts.push(Action::IsoMake);
-                        }
-                    }
-                    Phase::Usb => {
-                        if Btn::new("Make the stick")
-                            .icon(glyph::USB)
-                            .accent()
-                            .enabled(self.usb.ready())
-                            .show(ui, &p)
-                            .clicked()
-                        {
-                            acts.push(Action::UsbAsk);
-                        }
-                    }
-                    Phase::Unlock => {
-                        let busy = self
-                            .unlock
-                            .lock()
-                            .unwrap()
-                            .as_ref()
-                            .is_some_and(|s| s.is_none());
-                        if Btn::new("Open")
-                            .accent()
-                            .enabled(!busy && !self.unlock_pw.is_empty())
-                            .show(ui, &p)
-                            .clicked()
-                        {
-                            acts.push(Action::Unlock);
-                        }
-                        if Btn::new(tr("Close", "Zavřít")).show(ui, &p).clicked() {
-                            acts.push(Action::Quit);
-                        }
-                        if Btn::new("Without the backup")
-                            .enabled(!busy)
-                            .tip("Choose everything again in the wizard")
-                            .show(ui, &p)
-                            .clicked()
-                        {
-                            acts.push(Action::Go(Phase::Choose));
-                        }
-                    }
-                    Phase::Choose => {
-                        if Btn::new(tr("Close", "Zavřít")).show(ui, &p).clicked() {
-                            acts.push(Action::Quit);
-                        }
-                    }
-                    Phase::Wizard(page) => {
-                        let ok = self.page_ok(page);
-                        // the last page of the backup: Back up; else Next
-                        if page == Page::Save && self.wizard_backup {
-                            if Btn::new(tr("Back up", "Zálohovat"))
-                                .icon(glyph::SAVE)
-                                .accent()
-                                .enabled(ok)
-                                .show(ui, &p)
-                                .clicked()
-                            {
-                                acts.push(Action::RunBackup);
-                            }
-                        } else if Btn::new("Next").accent().enabled(ok).show(ui, &p).clicked() {
-                            acts.push(Action::Next);
-                        }
-                    }
-                    Phase::BackedUp => {
-                        if Btn::new(tr("Close", "Zavřít"))
-                            .accent()
-                            .show(ui, &p)
-                            .clicked()
-                        {
-                            acts.push(Action::Quit);
-                        }
-                        if Btn::new(tr("Open the folder", "Otevřít složku"))
-                            .icon(glyph::FOLDER)
-                            .show(ui, &p)
-                            .clicked()
-                        {
-                            acts.push(Action::OpenFolder);
-                        }
-                    }
-                    Phase::Start => {
-                        if Btn::new(tr("Run", "Spustit"))
-                            .icon(glyph::PLAY)
-                            .accent()
-                            .enabled(self.licences_ok())
-                            .show(ui, &p)
-                            .clicked()
-                        {
-                            acts.push(Action::Start);
-                        }
-                        if Btn::new(tr("Close", "Zavřít")).show(ui, &p).clicked() {
-                            acts.push(Action::Quit);
-                        }
-                    }
-                    // the end: Done closes HeMiMizer and removes it (nothing of it stays); Try again runs the failed steps once more
-                    Phase::Finished if self.restart_at.is_none() && !self.resume_pending => {
-                        if Btn::new("Done")
-                            .icon(glyph::COMPLETED)
-                            .accent()
-                            .tip("Closes HeMiMizer and removes it from this PC")
-                            .show(ui, &p)
-                            .clicked()
-                        {
-                            acts.push(Action::Done);
-                        }
-                        if !self.failed_steps.is_empty()
-                            && Btn::new("Try again")
-                                .icon(glyph::RESTART)
-                                .tip("Runs only the steps that failed once more")
-                                .show(ui, &p)
-                                .clicked()
-                        {
-                            acts.push(Action::Retry);
-                        }
-                        if self.reboot
-                            && Btn::new("Restart PC")
-                                .icon(glyph::RESTART)
-                                .show(ui, &p)
-                                .clicked()
-                        {
-                            acts.push(Action::AskReboot);
-                        }
-                    }
-                    _ => {}
+            Phase::Choose => {
+                right.push(btn("close", tr("Close", "Zavřít")).render(&p, Self::on(cx, Action::Quit)))
+            }
+            Phase::Wizard(page) => {
+                let ok = self.page_ok(page);
+                // the last page of the backup: Back up; else Next
+                right.push(if page == Page::Save && self.wizard_backup {
+                    btn("run-backup", tr("Back up", "Zálohovat"))
+                        .icon(glyph::SAVE)
+                        .accent()
+                        .enabled(ok)
+                        .render(&p, Self::on(cx, Action::RunBackup))
+                } else {
+                    btn("next", "Next")
+                        .accent()
+                        .enabled(ok)
+                        .render(&p, Self::on(cx, Action::Next))
+                });
+            }
+            Phase::BackedUp => {
+                right.push(
+                    btn("open-backup", tr("Open the folder", "Otevřít složku"))
+                        .icon(glyph::FOLDER)
+                        .render(&p, Self::on(cx, Action::OpenFolder)),
+                );
+                right.push(
+                    btn("close", tr("Close", "Zavřít"))
+                        .accent()
+                        .render(&p, Self::on(cx, Action::Quit)),
+                );
+            }
+            Phase::Start => {
+                right.push(btn("close", tr("Close", "Zavřít")).render(&p, Self::on(cx, Action::Quit)));
+                right.push(
+                    btn("run", tr("Run", "Spustit"))
+                        .icon(glyph::PLAY)
+                        .accent()
+                        .enabled(self.licences_ok())
+                        .render(&p, Self::on(cx, Action::Start)),
+                );
+            }
+            // the end: Done closes HeMiMizer and removes it (nothing of it stays); Try again runs the failed steps once more
+            Phase::Finished if self.restart_at.is_none() && !self.resume_pending => {
+                if self.reboot {
+                    right.push(
+                        btn("reboot", "Restart PC")
+                            .icon(glyph::RESTART)
+                            .render(&p, Self::on(cx, Action::AskReboot)),
+                    );
                 }
-            });
-        });
+                if !self.failed_steps.is_empty() {
+                    right.push(
+                        btn("retry", "Try again")
+                            .icon(glyph::RESTART)
+                            .tip("Runs only the steps that failed once more")
+                            .render(&p, Self::on(cx, Action::Retry)),
+                    );
+                }
+                right.push(
+                    btn("done", "Done")
+                        .icon(glyph::COMPLETED)
+                        .accent()
+                        .tip("Closes HeMiMizer and removes it from this PC")
+                        .render(&p, Self::on(cx, Action::Done)),
+                );
+            }
+            _ => {}
+        }
+        out.child(
+            row(32.0)
+                // the log exists only in Debug builds
+                .when(
+                    cfg!(debug_assertions) && matches!(self.phase, Phase::Running | Phase::Finished),
+                    |d| {
+                        d.child(
+                            Btn::new("log", tr("Log", "Záznam"))
+                                .subtle()
+                                .tip(tr(
+                                    "What HeMiMizer did, step by step",
+                                    "Co HeMiMizer dělal, krok po kroku",
+                                ))
+                                .render(&p, Self::on(cx, Action::OpenLog)),
+                        )
+                    },
+                )
+                .child(div().flex_1())
+                .children(right),
+        )
     }
 
-    fn dialog(&mut self, ctx: &egui::Context) {
+    /// The dialog over the page (Erase the USB disk?, Restart the PC?).
+    fn dialog(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if self.phase == Phase::Usb
+            && let Some(d) = self.usb_erase_dialog(cx)
+        {
+            return Some(d);
+        }
         let Some(Dialog::Reboot) = self.dialog.clone() else {
-            return;
+            return None;
         };
         let p = self.p;
-        let mut choice: Option<bool> = None;
-        let frame = egui::Frame::new()
-            .fill(p.dialog)
-            .stroke(Stroke::new(1.0, p.card_stroke))
-            .corner_radius(8)
-            .shadow(ctx.global_style().visuals.window_shadow);
-        let modal = egui::Modal::new(Id::unique("dialog")).backdrop_color(p.smoke).frame(frame).show(ctx, |ui| {
-            let width = 460.0;
-            ui.set_width(width);
-            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-            egui::Frame::new().inner_margin(Margin { left: 24, right: 24, top: 22, bottom: 24 }).show(ui, |ui| {
-                ui.set_width(width - 48.0);
-                ui.label(RichText::new(tr("Restart the PC?", "Restartovat PC?")).font(theme::semibold(20.0)).color(p.text));
-                ui.add_space(12.0);
-                let t = tr(
-                    "Some changes (the PC name, Windows features, scaling, memory integrity) take effect after a restart.",
-                    "Některé změny (název PC, funkce Windows, měřítko, integrita paměti) se projeví až po restartu.",
-                );
-                ui.add(egui::Label::new(RichText::new(t).size(14.0).color(p.text)).wrap());
-            });
-            egui::Frame::new().fill(p.dialog_foot).corner_radius(CornerRadius { nw: 0, ne: 0, sw: 8, se: 8 }).inner_margin(Margin::same(24)).show(ui, |ui| {
-                ui.set_width(width - 48.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    let half = (width - 48.0 - 8.0) / 2.0;
-                    if Btn::new(tr("Restart", "Restartovat")).accent().width(half).show(ui, &p).clicked() {
-                        choice = Some(true);
-                    }
-                    if Btn::new(tr("Cancel", "Zrušit")).width(half).show(ui, &p).clicked() {
-                        choice = Some(false);
-                    }
-                });
-            });
-        });
-        if modal.should_close() {
-            choice = choice.or(Some(false));
-        }
-        match choice {
-            Some(true) => {
-                self.dialog = None;
-                let _ = sys::exec("shutdown.exe", &["/r", "/t", "0"]);
-            }
-            Some(false) => self.dialog = None,
-            None => {}
-        }
+        Some(modal(
+            &p,
+            460.0,
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(ui::semibold(tr("Restart the PC?", "Restartovat PC?"), 20.0, p.text))
+                .child(text(
+                    tr(
+                        "Some changes (the PC name, Windows features, scaling, memory integrity) take effect after a restart.",
+                        "Některé změny (název PC, funkce Windows, měřítko, integrita paměti) se projeví až po restartu.",
+                    ),
+                    14.0,
+                    p.text,
+                )),
+            vec![
+                Btn::new("dialog-restart", tr("Restart", "Restartovat"))
+                    .accent()
+                    .render(&p, Self::on(cx, Action::DialogChoice(true))),
+                Btn::new("dialog-cancel", tr("Cancel", "Zrušit")).render(&p, Self::on(cx, Action::DialogChoice(false))),
+            ],
+        ))
     }
 
-    fn act(&mut self, ctx: &egui::Context, acts: Vec<Action>) {
+    fn act(&mut self, acts: Vec<Action>, window: &mut Window, cx: &mut Context<Self>) {
         for a in acts {
             match a {
                 Action::Go(phase) => {
@@ -3354,7 +3284,7 @@ impl HeMiMizerApp {
                     self.wizard_backup = backup;
                     self.phase = Phase::Wizard(Page::Hardware);
                     self.reached = 0;
-                    self.search.clear();
+                    self.put_field("search", "", window, cx);
                     if backup {
                         self.backup_done.iter_mut().for_each(|d| *d = None);
                         // the network drives found now: on when there are some, off when none
@@ -3442,9 +3372,20 @@ impl HeMiMizerApp {
                     }
                 }
                 Action::WinOpt(id, on) => self.plan.set_windows(id, on),
+                Action::Shortcut(list, id, on) => {
+                    let plan = &mut self.plan;
+                    let list = match list {
+                        0 => &mut plan.desktop,
+                        1 => &mut plan.start_pins,
+                        2 => &mut plan.taskbar,
+                        _ => &mut plan.startup,
+                    };
+                    crate::plan::set_in_list(list, id, on);
+                }
                 Action::AddFolder => {
                     if let Some(d) = rfd::FileDialog::new()
                         .set_title("A folder to back up")
+                        .set_parent(window)
                         .pick_folder()
                     {
                         let f = crate::plan::store_folder(&d);
@@ -3459,12 +3400,14 @@ impl HeMiMizerApp {
                     }
                 }
                 Action::BrowseSaveTo => {
-                    let mut d = rfd::FileDialog::new().set_title("Where to save the backup");
+                    let mut d = rfd::FileDialog::new()
+                        .set_title("Where to save the backup")
+                        .set_parent(window);
                     if std::path::Path::new(self.save_to.trim()).is_dir() {
                         d = d.set_directory(self.save_to.trim());
                     }
                     if let Some(dir) = d.pick_folder() {
-                        self.save_to = dir.display().to_string();
+                        self.put_field("save_to", &dir.display().to_string(), window, cx);
                     }
                 }
                 Action::ToggleBackup(i) => {
@@ -3476,13 +3419,14 @@ impl HeMiMizerApp {
                     self.theme_checked = Instant::now()
                         .checked_sub(Duration::from_secs(5))
                         .unwrap_or_else(Instant::now);
+                    self.follow_theme(cx);
                 }
                 Action::Done => {
                     if !self.resume_pending && !self.removed {
                         self.removed = true;
                         steps::remove_myself();
                     }
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    self.quit(window, cx);
                 }
                 Action::RunBackup => {
                     // the folder chosen for the backup (HeMiMizer.exe is copied there at the end)
@@ -3528,12 +3472,11 @@ impl HeMiMizerApp {
                         .collect();
                     self.backup_done.iter_mut().for_each(|d| *d = None);
                     self.phase = Phase::BackingUp;
-                    let ctx = ctx.clone();
                     crate::backup::run(
                         chosen,
                         Some(self.seal_pw.clone()).filter(|p| !p.is_empty()),
                         self.btx.clone(),
-                        move || ctx.request_repaint(),
+                        wake,
                     );
                 }
                 Action::OpenFolder => {
@@ -3546,18 +3489,19 @@ impl HeMiMizerApp {
                     if let Some(f) = rfd::FileDialog::new()
                         .set_title("Windows 11 ISO")
                         .add_filter("ISO", &["iso"])
+                        .set_parent(window)
                         .pick_file()
                     {
                         self.iso.iso = f.display().to_string();
                     }
                 }
                 Action::IsoDrivers => {
-                    if let Some(d) = rfd::FileDialog::new().set_title("Drivers").pick_folder() {
+                    if let Some(d) = rfd::FileDialog::new().set_title("Drivers").set_parent(window).pick_folder() {
                         self.iso.drivers = d.display().to_string();
                     }
                 }
                 Action::IsoInstallers => {
-                    if let Some(d) = rfd::FileDialog::new().set_title("Installers").pick_folder() {
+                    if let Some(d) = rfd::FileDialog::new().set_title("Installers").set_parent(window).pick_folder() {
                         self.iso.installers = d.display().to_string();
                     }
                 }
@@ -3565,18 +3509,18 @@ impl HeMiMizerApp {
                     self.scroll_top = true;
                     let o = self.iso.options();
                     *self.iso.state.lock().unwrap() = Some(("Starting".into(), None));
-                    let (state, ctx) = (self.iso.state.clone(), ctx.clone());
+                    let state = self.iso.state.clone();
                     std::thread::spawn(move || {
                         let log = |t: String| {
                             if let Some(s) = state.lock().unwrap().as_mut() {
                                 s.0 = t;
                             }
-                            ctx.request_repaint();
+                            wake();
                         };
                         let r = crate::iso::build(&o, &log);
                         sys::log(&format!("iso: {r:?}"));
                         *state.lock().unwrap() = Some((String::new(), Some(r)));
-                        ctx.request_repaint();
+                        wake();
                     });
                 }
                 Action::UsbOpen => {
@@ -3592,12 +3536,13 @@ impl HeMiMizerApp {
                 Action::DlBrowse => {
                     if let Some(d) = rfd::FileDialog::new()
                         .set_title("Save the ISO to")
+                        .set_parent(window)
                         .pick_folder()
                     {
-                        self.dl.folder = d.display().to_string();
+                        self.put_field("dl_folder", &d.display().to_string(), window, cx);
                     }
                 }
-                Action::DlStart => self.dl.start(ctx),
+                Action::DlStart => self.dl.start(),
                 Action::DlStop => crate::msiso::stop(),
                 Action::IsoCancel => crate::iso::cancel(),
                 Action::DlToUsb(iso) => {
@@ -3620,6 +3565,7 @@ impl HeMiMizerApp {
                     if let Some(f) = rfd::FileDialog::new()
                         .set_title("Windows ISO")
                         .add_filter("ISO", &["iso"])
+                        .set_parent(window)
                         .pick_file()
                     {
                         self.usb.iso = f.display().to_string();
@@ -3629,30 +3575,29 @@ impl HeMiMizerApp {
                     let o = self.usb.options();
                     *self.usb.state.lock().unwrap() = Some(("Starting".into(), None));
                     self.usb.asking = false;
-                    let (state, ctx) = (self.usb.state.clone(), ctx.clone());
+                    let state = self.usb.state.clone();
                     std::thread::spawn(move || {
                         let log = |t: String| {
                             if let Some(s) = state.lock().unwrap().as_mut() {
                                 s.0 = t;
                             }
-                            ctx.request_repaint();
+                            wake();
                         };
                         let r = crate::usb::make(&o, &log);
                         sys::log(&format!("usb: {r:?}"));
                         *state.lock().unwrap() = Some((String::new(), Some(r)));
-                        ctx.request_repaint();
+                        wake();
                     });
                 }
                 Action::Retry => {
                     // only the failed steps, in their order; what is done (installed.txt) is not done twice
                     self.chosen = std::mem::take(&mut self.failed_steps);
                     self.fresh = false;
-                    self.start(ctx);
+                    self.start();
                 }
                 Action::Unlock => {
                     *self.unlock.lock().unwrap() = Some(None);
-                    let (state, mut pw, ctx) =
-                        (self.unlock.clone(), self.unlock_pw.clone(), ctx.clone());
+                    let (state, mut pw) = (self.unlock.clone(), self.unlock_pw.clone());
                     std::thread::spawn(move || {
                         let r = crate::crypto::unseal(&pw);
                         crate::crypto::wipe(&mut pw);
@@ -3663,34 +3608,44 @@ impl HeMiMizerApp {
                             if let Ok(exe) = std::env::current_exe() {
                                 let _ = std::process::Command::new(exe).spawn();
                             }
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            QUIT.store(true, Ordering::Relaxed);
                         }
-                        ctx.request_repaint();
+                        wake();
                     });
                 }
                 Action::Pack => {
                     *self.pack.lock().unwrap() = Some(None);
-                    let (state, ctx) = (self.pack.clone(), ctx.clone());
+                    let state = self.pack.clone();
                     std::thread::spawn(move || {
                         let r = crate::backup::pack();
                         sys::log(&format!("pack: {r:?}"));
                         *state.lock().unwrap() = Some(Some(r));
-                        ctx.request_repaint();
+                        wake();
                     });
                 }
                 Action::Start => {
                     if self.phase == Phase::Start {
-                        self.start(ctx);
+                        self.start();
                     }
                 }
-                Action::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                Action::Quit => self.quit(window, cx),
                 Action::AskReboot => self.dialog = Some(Dialog::Reboot),
-                Action::About(on) => self.about = on,
+                Action::DialogChoice(restart) => {
+                    self.dialog = None;
+                    if restart {
+                        let _ = sys::exec("shutdown.exe", &["/r", "/t", "0"]);
+                    }
+                }
+                Action::About(on) => {
+                    self.about = on;
+                    self.dd_open = None;
+                    self.scroll.set_offset(point(px(0.0), px(0.0)));
+                }
                 Action::SetUpdates(on) => {
                     self.look.no_updates = !on;
                     self.look.save();
                     if on {
-                        self.check_updates(ctx);
+                        self.check_updates();
                     }
                 }
                 Action::SetUpdateHours(h) => {
@@ -3699,13 +3654,10 @@ impl HeMiMizerApp {
                     self.look.save();
                 }
                 Action::SelfUpdate => {
-                    let c = ctx.clone();
-                    let q = ctx.clone();
-                    crate::selfupdate::update(
-                        self.upd.clone(),
-                        move || c.request_repaint(),
-                        move || q.send_viewport_cmd(egui::ViewportCommand::Close),
-                    );
+                    crate::selfupdate::update(self.upd.clone(), wake, || {
+                        QUIT.store(true, Ordering::Relaxed);
+                        wake();
+                    });
                 }
                 Action::Open(t) => sys::shell_open(&t),
                 Action::OpenLog => {
@@ -3761,15 +3713,19 @@ impl HeMiMizerApp {
                     );
                 }
                 Action::BrowseDriver(i) => {
-                    if let Some(f) = pick_exe(&self.driver_paths[i]) {
-                        self.driver_paths[i] = f;
+                    if let Some(f) = pick_exe(&self.driver_paths[i], window) {
+                        self.put_field(&format!("drv{i}"), &f, window, cx);
                     }
                 }
                 Action::BrowseFile(i) => {
-                    if let Some(list) = self.need_files.as_mut()
-                        && let Some(f) = pick_exe(&list[i].3)
-                    {
-                        list[i].3 = f;
+                    let current = self
+                        .need_files
+                        .as_ref()
+                        .and_then(|l| l.get(i))
+                        .map(|r| r.3.clone())
+                        .unwrap_or_default();
+                    if let Some(f) = pick_exe(&current, window) {
+                        self.put_field(&format!("need{i}"), &f, window, cx);
                     }
                 }
                 Action::PickOc(i) => {
@@ -3778,6 +3734,7 @@ impl HeMiMizerApp {
                         .set_title("Choose the OC profile exported in Adrenalin")
                         .add_filter("XML", &["xml"])
                         .set_directory(&docs)
+                        .set_parent(window)
                         .pick_file();
                     if let Some(f) = picked {
                         let to = config::dir().join("OC.xml");
@@ -3790,6 +3747,7 @@ impl HeMiMizerApp {
                 }
                 Action::RetryDownloads => {
                     self.need_files = None;
+                    self.forget_fields("need");
                     *downloads::REPLY.lock().unwrap() = Some(downloads::Reply::Retry);
                 }
                 Action::ContinueDownloads => {
@@ -3803,89 +3761,63 @@ impl HeMiMizerApp {
                             p.is_file().then_some((id, p))
                         })
                         .collect();
+                    self.forget_fields("need");
                     *downloads::REPLY.lock().unwrap() = Some(downloads::Reply::Continue(files));
                 }
+                Action::Dropdown(id) => {
+                    self.dd_open = id;
+                    self.dd_lit = None;
+                    self.menu = None;
+                    self.dd_scroll = ScrollHandle::new();
+                    if id.is_some() {
+                        window.focus(&self.focus, cx);
+                    }
+                }
+                Action::DlChoose(product, arch) => self.dl.choose(product, arch),
+                Action::DlLang(sku) => self.dl.lang = sku,
+                Action::Edit(f) => f(self),
             }
         }
+        cx.notify();
     }
-}
 
-/// The Open dialog of Windows for an installer (.exe / .msi), starting in the folder of `current`.
-fn pick_exe(current: &str) -> Option<String> {
-    let mut d = rfd::FileDialog::new()
-        .set_title(tr("Choose the installer", "Vyber instalační program"))
-        .add_filter(tr("Installers", "Instalační programy"), &["exe", "msi"]);
-    if let Some(dir) = std::path::Path::new(current.trim())
-        .parent()
-        .filter(|d| d.is_dir())
-    {
-        d = d.set_directory(dir);
-    } else if let Some(dir) = config::dir().parent() {
-        d = d.set_directory(dir);
+    /// The text fields made for rows that are gone (the files that failed to download) are made anew next time.
+    fn forget_fields(&mut self, prefix: &str) {
+        self.fields.retain(|k, _| !k.starts_with(prefix));
     }
-    d.pick_file().map(|p| p.display().to_string())
-}
 
-impl HeMiMizerApp {
-    /// The content of a page taller than the window: the window grows to show it all (at most to the height of the
-    /// screen, moved up when it would reach under it); the rest scrolls.
-    fn fit_window(&mut self, ctx: &egui::Context, page: usize, content: f32, visible: f32) {
-        let over = content - visible;
-        let grew = page != self.fit.0 || content > self.fit.1 + 1.0;
-        if over <= 1.0 || !grew {
-            if page != self.fit.0 {
-                self.fit = (page, content);
-            }
-            return;
+    /// The window closes (Close, Done, the backup opened, the own update started).
+    fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.closing = true;
+        self.on_exit();
+        window.remove_window();
+        cx.quit();
+    }
+
+    /// × of the window: in the middle of the work asked once (a half-installed program would stay); after the last
+    /// run HeMiMizer removes itself. True: the window may close.
+    fn close_requested(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.closing {
+            return true;
         }
-        self.fit = (page, content);
-        let (inner, outer, monitor) = ctx.input(|i| {
-            (
-                i.viewport().inner_rect,
-                i.viewport().outer_rect,
-                i.viewport().monitor_size,
-            )
-        });
-        let (Some(inner), Some(outer), Some(monitor)) = (inner, outer, monitor) else {
-            return;
-        };
-        // the taskbar and the title bar stay free
-        let frame = outer.height() - inner.height();
-        let max = monitor.y - 56.0 - frame;
-        let h = (inner.height() + over + 4.0).min(max);
-        if h <= inner.height() + 1.0 {
-            return;
+        if self.phase == Phase::Running && !self.close_warned {
+            self.close_warned = true;
+            cx.notify();
+            return false;
         }
-        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
-            inner.width(),
-            h,
-        )));
-        let bottom = outer.min.y + frame + h;
-        if outer.min.y >= 0.0 && bottom > monitor.y - 56.0 {
-            let y = (monitor.y - 56.0 - frame - h).max(0.0);
-            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(
-                outer.min.x,
-                y,
-            )));
+        // the last run is over: HeMiMizer removes itself when the window closes (a Debug build keeps its log)
+        if self.phase == Phase::Finished && !self.resume_pending && !self.removed {
+            self.removed = true;
+            steps::remove_myself();
         }
+        self.closing = true;
+        self.on_exit();
+        cx.quit();
+        true
     }
-}
 
-/// The first part of a description for its card (up to " – ", "; " or the end of the first sentence) and whether
-/// there is more of it.
-fn short_line(full: &str) -> (&str, bool) {
-    let cut = [" – ", "; ", ". "]
-        .iter()
-        .filter_map(|s| full.find(s))
-        .min();
-    match cut {
-        Some(i) if i > 0 => (&full[..i], true),
-        _ => (full, false),
-    }
-}
-
-impl eframe::App for HeMiMizerApp {
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+    /// What goes when the window closes.
+    fn on_exit(&mut self) {
         // a download of Windows that runs ends with the window
         crate::msiso::stop();
         // what HeMiMizer left in %TEMP% goes: the session of the Windows download, the folder an ISO was opened into,
@@ -3909,124 +3841,384 @@ impl eframe::App for HeMiMizerApp {
         crate::crypto::wipe(&mut self.unlock_pw);
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
-        self.poll();
-        self.follow_theme(&ctx);
-        self.follow_updates(&ctx);
-        ctx.request_repaint_after(Duration::from_secs(1));
-
+    /// The look at the threads, the theme, the updates and the restart; true while something works (looked at often).
+    fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let mut changed = DIRTY.swap(false, Ordering::Relaxed);
+        changed |= self.poll();
+        changed |= self.follow_theme(cx);
+        self.follow_updates();
+        if QUIT.swap(false, Ordering::Relaxed) {
+            self.quit(window, cx);
+            return false;
+        }
         if self.restart_at.is_some_and(|t| Instant::now() >= t) {
             self.restart_at = None;
             let _ = sys::exec("shutdown.exe", &["/r", "/t", "0"]);
         }
-        // closing in the middle of the work would leave a half-installed program
-        // the last run is over: HeMiMizer removes itself when the window closes (a Debug build keeps its log)
-        if ctx.input(|i| i.viewport().close_requested())
-            && self.phase == Phase::Finished
-            && !self.resume_pending
-            && !self.removed
-        {
-            self.removed = true;
-            steps::remove_myself();
+        let working = matches!(self.phase, Phase::Running | Phase::BackingUp)
+            || self.restart_at.is_some()
+            || self.usb.running()
+            || self.iso.running()
+            || self.dl.running()
+            || (self.plan_fresh && matches!(self.phase, Phase::Wizard(_)));
+        self.fit_window(window);
+        if changed || working {
+            cx.notify();
         }
-        if ctx.input(|i| i.viewport().close_requested())
-            && self.phase == Phase::Running
-            && !self.close_warned
-        {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.close_warned = true;
-        }
-
-        let p = self.p;
-        // transparent where Windows 11 shows Mica, else the colour of the theme
-        let bg = if self.mica {
-            egui::Color32::TRANSPARENT
-        } else {
-            p.bg
-        };
-        let mut acts = Vec::new();
-        if !self.about {
-            egui::Panel::bottom("footer")
-                .frame(egui::Frame::new().fill(bg).inner_margin(Margin { left: 28, right: 28, top: 10, bottom: 16 }))
-                .show_separator_line(false)
-                .show(ui, |ui| {
-                    if self.close_warned && self.phase == Phase::Running {
-                        info_bar(
-                            ui,
-                            &p,
-                            Tone::Caution,
-                            tr(
-                                "HeMiMizer is still working – closing it now could leave a program half installed. Close once more to quit anyway.",
-                                "HeMiMizer ještě pracuje – zavřením by mohl zůstat program napůl nainstalovaný. Zavři ještě jednou, pokud přesto chceš skončit.",
-                            ),
-                            None,
-                        );
-                        ui.add_space(8.0);
-                    }
-                    self.footer(ui, &mut acts)
-                });
-        }
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(bg).inner_margin(Margin {
-                left: 28,
-                right: 28,
-                top: 14,
-                bottom: 4,
-            }))
-            .show(ui, |ui| {
-                self.header(ui, &mut acts);
-                if self.about {
-                    self.about_page(ui, &mut acts);
-                    return;
-                }
-                // every page starts at its top
-                let page_key = match self.phase {
-                    Phase::Wizard(page) => 10 + page as usize,
-                    Phase::Choose | Phase::Unlock => 0,
-                    Phase::Usb => 5,
-                    Phase::Iso => 6,
-                    Phase::Download => 7,
-                    Phase::BackingUp | Phase::BackedUp => 1,
-                    Phase::Start => 2,
-                    Phase::Running => 3,
-                    Phase::Finished => 4,
-                };
-                let mut area = egui::ScrollArea::vertical()
-                    .id_salt(page_key)
-                    .auto_shrink([false, false]);
-                if std::mem::take(&mut self.scroll_top) {
-                    area = area.vertical_scroll_offset(0.0);
-                }
-                let out = area.show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 4.0;
-                    match self.phase {
-                        Phase::Choose => self.choose_page(ui, &mut acts),
-                        Phase::Unlock => self.unlock_page(ui, &mut acts),
-                        Phase::Usb => self.usb_page(ui, &mut acts),
-                        Phase::Iso => self.iso_page(ui, &mut acts),
-                        Phase::Download => self.dl_page(ui, &mut acts),
-                        Phase::Wizard(page) => self.wizard_page(ui, page, &mut acts),
-                        Phase::BackingUp | Phase::BackedUp => self.backup_page(ui, &mut acts),
-                        Phase::Start => self.start_page(ui, &mut acts),
-                        Phase::Running => {
-                            self.need_files_page(ui, &mut acts);
-                            self.progress_page(ui)
-                        }
-                        Phase::Finished => self.result_page(ui, &mut acts),
-                    }
-                });
-                self.fit_window(&ctx, page_key, out.content_size.y, out.inner_rect.height());
-            });
-        self.dialog(&ctx);
-        self.act(&ctx, acts);
+        working
     }
 
-    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        if self.mica {
-            [0.0; 4]
-        } else {
-            self.p.bg.to_normalized_gamma_f32()
+    /// The content of a page taller than the window: the window grows to show it all (at most to the height of the
+    /// screen, moved up when it would reach under it); the rest scrolls.
+    fn fit_window(&mut self, window: &mut Window) {
+        if self.about || self.hwnd == 0 {
+            return;
         }
+        let page = self.page_key();
+        let over = f32::from(self.scroll.max_offset().y);
+        let content = f32::from(self.scroll.bounds().size.height) + over;
+        let grew = page != self.fit.0 || content > self.fit.1 + 1.0;
+        if over <= 1.0 || !grew {
+            if page != self.fit.0 {
+                self.fit = (page, content);
+            }
+            return;
+        }
+        self.fit = (page, content);
+        if let Some(height) = grow_window(self.hwnd, over + 4.0, window.scale_factor()) {
+            // gpui sets the size itself (a size set from outside is not laid out again)
+            let now = window.viewport_size();
+            window.resize(size(now.width, now.height + px(height)));
+        }
+    }
+
+    /// Every page starts at its top: the key of the page shown.
+    fn page_key(&self) -> usize {
+        match self.phase {
+            Phase::Wizard(page) => 10 + page as usize,
+            Phase::Choose | Phase::Unlock => 0,
+            Phase::Usb => 5,
+            Phase::Iso => 6,
+            Phase::Download => 7,
+            Phase::BackingUp | Phase::BackedUp => 1,
+            Phase::Start => 2,
+            Phase::Running => 3,
+            Phase::Finished => 4,
+        }
+    }
+
+    /// A key in an open combo box: a letter jumps to the next item with it, the arrows move, Enter chooses.
+    fn list_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dd_open.is_none() {
+            return;
+        }
+        let items: Vec<&str> = self.dd_items.iter().map(String::as_str).collect();
+        let Some(c) = e.keystroke.key_char.as_ref().and_then(|t| t.chars().next()) else {
+            return;
+        };
+        if c.is_control() || c.is_whitespace() {
+            return;
+        }
+        let from = self.dd_lit.unwrap_or(0);
+        if let Some(i) = ui::next_with_letter(&items, from, c) {
+            self.dd_lit = Some(i);
+            self.dd_scroll.scroll_to_item(i);
+            cx.notify();
+        }
+        let _ = window;
+    }
+
+    fn list_move(&mut self, by: isize, cx: &mut Context<Self>) {
+        let n = self.dd_items.len();
+        if n == 0 {
+            return;
+        }
+        let at = self.dd_lit.map_or(0, |i| (i as isize + by).rem_euclid(n as isize) as usize);
+        self.dd_lit = Some(at);
+        self.dd_scroll.scroll_to_item(at);
+        cx.notify();
+    }
+
+    fn list_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let (Some(i), Some(pick)) = (self.dd_lit, self.dd_pick.clone()) {
+            self.dd_open = None;
+            self.act(vec![pick(i)], window, cx);
+        }
+    }
+}
+
+/// A dialog of WinUI over the dimmed window: the content, then the buttons of the same width on the darker foot.
+fn modal(p: &Palette, width: f32, content: Div, buttons: Vec<Stateful<Div>>) -> Div {
+    let body = div()
+        .id("dialog")
+        .occlude()
+        .w(px(width))
+        .bg(p.dialog)
+        .border_1()
+        .border_color(p.card_stroke)
+        .rounded(px(ui::CONTROL_RADIUS))
+        .shadow_lg()
+        .flex()
+        .flex_col()
+        .child(div().px(px(24.0)).pt(px(22.0)).pb(px(24.0)).child(content))
+        .child(
+            div()
+                .bg(p.dialog_foot)
+                .rounded_b(px(ui::CONTROL_RADIUS))
+                .p(px(24.0))
+                .flex()
+                .flex_row()
+                .gap(px(8.0))
+                .children(buttons.into_iter().map(|b| b.flex_1())),
+        );
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .bg(p.smoke)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(body)
+}
+
+/// Set from a thread: the window closes (the backup opened in a new HeMiMizer, the own update started).
+static QUIT: AtomicBool = AtomicBool::new(false);
+
+/// The Open dialog of Windows for an installer (.exe / .msi), starting in the folder of `current`.
+fn pick_exe(current: &str, window: &Window) -> Option<String> {
+    let mut d = rfd::FileDialog::new()
+        .set_title(tr("Choose the installer", "Vyber instalační program"))
+        .add_filter(tr("Installers", "Instalační programy"), &["exe", "msi"])
+        .set_parent(window);
+    if let Some(dir) = std::path::Path::new(current.trim())
+        .parent()
+        .filter(|d| d.is_dir())
+    {
+        d = d.set_directory(dir);
+    } else if let Some(dir) = config::dir().parent() {
+        d = d.set_directory(dir);
+    }
+    d.pick_file().map(|p| p.display().to_string())
+}
+
+/// The window `over` logical pixels taller, as far as the screen allows (the taskbar stays free), moved up when it
+/// would reach under the screen.
+fn grow_window(hwnd: isize, over: f32, scale: f32) -> Option<f32> {
+    use windows_sys::Win32::Foundation::{HWND, RECT};
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowRect, IsZoomed, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
+    };
+    let h = hwnd as HWND;
+    // SAFETY: `h` is the window of the app; RECT and MONITORINFO are plain data (its size set) that live through the
+    // calls
+    unsafe {
+        if IsZoomed(h) != 0 {
+            return None;
+        }
+        let mut r: RECT = std::mem::zeroed();
+        if GetWindowRect(h, &mut r) == 0 {
+            return None;
+        }
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut info) == 0 {
+            return None;
+        }
+        let work = info.rcWork;
+        let height = r.bottom - r.top;
+        let want = (height + (over * scale).ceil() as i32).min(work.bottom - work.top);
+        if want <= height + 1 {
+            return None;
+        }
+        // the window moves up first when it would reach below the work area
+        if r.top + want > work.bottom {
+            SetWindowPos(
+                h,
+                std::ptr::null_mut(),
+                r.left,
+                (work.bottom - want).max(work.top),
+                0,
+                0,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE,
+            );
+        }
+        Some((want - height) as f32 / scale)
+    }
+}
+
+/// The first part of a description for its card (up to " – ", "; " or the end of the first sentence) and whether
+/// there is more of it.
+fn short_line(full: &str) -> (&str, bool) {
+    let cut = [" – ", "; ", ". "]
+        .iter()
+        .filter_map(|s| full.find(s))
+        .min();
+    match cut {
+        Some(i) if i > 0 => (&full[..i], true),
+        _ => (full, false),
+    }
+}
+
+/// Cards in two columns of the same width (a long list fits on one screen).
+fn two_columns(items: impl Iterator<Item = AnyElement>) -> Div {
+    let items: Vec<AnyElement> = items.collect();
+    let mut out = div().w_full().flex().flex_col().gap(px(6.0));
+    let mut it = items.into_iter();
+    while let Some(a) = it.next() {
+        let b = it.next();
+        out = out.child(
+            div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .gap(px(6.0))
+                .child(div().flex_1().min_w_0().flex().child(a))
+                .child(div().flex_1().min_w_0().flex().when_some(b, |d, b| d.child(b))),
+        );
+    }
+    out
+}
+
+/// The window of Windows behind the GPUI window.
+fn window_hwnd(window: &Window) -> isize {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Win32(w)) => w.hwnd.get(),
+        _ => 0,
+    }
+}
+
+/// The light or dark theme of the components (tooltips, the spinner, the scroll bars, the text fields).
+fn apply_component_theme(p: &Palette, cx: &mut App) {
+    use gpui_kit::component::theme::{Theme, ThemeMode};
+    Theme::change(
+        if p.light {
+            ThemeMode::Light
+        } else {
+            ThemeMode::Dark
+        },
+        None,
+        cx,
+    );
+}
+
+impl Render for HeMiMizerApp {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.p;
+        if std::mem::take(&mut self.scroll_top) {
+            self.scroll.set_offset(point(px(0.0), px(0.0)));
+        }
+        // every page starts at its top
+        let key = self.page_key();
+        if key != self.fit.0 && !self.about {
+            self.scroll.set_offset(point(px(0.0), px(0.0)));
+        }
+        let header = self.header(cx);
+        let page: AnyElement = if self.about {
+            self.about_page(cx).into_any_element()
+        } else {
+            match self.phase {
+                Phase::Choose => self.choose_page(cx).into_any_element(),
+                Phase::Unlock => self.unlock_page(window, cx).into_any_element(),
+                Phase::Usb => self.usb_page(window, cx).into_any_element(),
+                Phase::Iso => self.iso_page(window, cx).into_any_element(),
+                Phase::Download => self.dl_page(window, cx).into_any_element(),
+                Phase::Wizard(page) => self.wizard_page(page, window, cx).into_any_element(),
+                Phase::BackingUp | Phase::BackedUp => self.backup_page(window, cx).into_any_element(),
+                Phase::Start => self.start_page(window, cx).into_any_element(),
+                Phase::Running => div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .when_some(self.need_files_page(window, cx), |d, n| d.child(n))
+                    .child(self.progress_page())
+                    .into_any_element(),
+                Phase::Finished => self.result_page(cx).into_any_element(),
+            }
+        };
+        let footer = (!self.about).then(|| {
+            div()
+                .flex_none()
+                .px(px(28.0))
+                .pt(px(10.0))
+                .pb(px(16.0))
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .when(self.close_warned && self.phase == Phase::Running, |d| {
+                    d.child(info_bar(
+                        &p,
+                        Tone::Caution,
+                        tr(
+                            "HeMiMizer is still working – closing it now could leave a program half installed. Close once more to quit anyway.",
+                            "HeMiMizer ještě pracuje – zavřením by mohl zůstat program napůl nainstalovaný. Zavři ještě jednou, pokud přesto chceš skončit.",
+                        ),
+                        None,
+                    ))
+                })
+                .child(self.footer(cx))
+        });
+        let dialog = self.dialog(cx);
+        let menu = self.menu.as_ref().map(|m| {
+            let close: ui::OnPick = {
+                let this = cx.weak_entity();
+                Rc::new(move |_, cx| {
+                    let _ = this.update(cx, |app, cx| {
+                        app.menu = None;
+                        cx.notify();
+                    });
+                })
+            };
+            ui::popup_menu(&p, m, close)
+        });
+        div()
+            .id("root")
+            .track_focus(&self.focus)
+            .key_context(if self.dd_open.is_some() { "HeMiMizerList" } else { "HeMiMizer" })
+            .size_full()
+            .relative()
+            .flex()
+            .flex_col()
+            // Mica shows through where Windows 11 has it; older Windows: the color of the theme
+            .when(!theme::mica(), |d| d.bg(p.bg))
+            .font_family(theme::fonts().body)
+            .text_color(p.text)
+            .on_action(cx.listener(|this, _: &Escape, window, cx| {
+                if this.menu.take().is_some() || this.dd_open.take().is_some() {
+                    cx.notify();
+                } else if this.dialog.is_some() {
+                    this.act(vec![Action::DialogChoice(false)], window, cx);
+                } else if this.about {
+                    this.act(vec![Action::About(false)], window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Confirm, window, cx| this.list_confirm(window, cx)))
+            .on_action(cx.listener(|this, _: &ListUp, _, cx| this.list_move(-1, cx)))
+            .on_action(cx.listener(|this, _: &ListDown, _, cx| this.list_move(1, cx)))
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| this.list_key(e, window, cx)))
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(28.0))
+                    .pt(px(14.0))
+                    .child(header),
+            )
+            .child(
+                div()
+                    .id("page")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .child(div().px(px(28.0)).pb(px(4.0)).child(page)),
+            )
+            .when_some(footer, |d, f| d.child(f))
+            .when_some(dialog, |d, dl| d.child(dl))
+            .when_some(menu, |d, m| d.child(m))
     }
 }

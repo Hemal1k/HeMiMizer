@@ -35,10 +35,10 @@ mod sys;
 mod theme;
 mod tweaks;
 mod usb;
-mod widgets;
+mod ui;
 mod windows;
 
-use eframe::egui;
+use gpui_kit::*;
 use i18n::tr;
 
 /// A Windows message box (the release has no console).
@@ -69,8 +69,53 @@ fn report(rows: Vec<(String, Result<String, String>)>) -> String {
         .join("\n")
 }
 
-fn main() -> eframe::Result {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+/// The release runs as administrator: started without the rights, it starts itself again through UAC with the same
+/// arguments and ends (gpui brings its own manifest with asInvoker, so the manifest cannot ask for them). True when
+/// this process is to end (the elevated one was started, or UAC was declined).
+fn elevate(args: &[String]) -> bool {
+    if cfg!(debug_assertions) || sys::elevated() {
+        return false;
+    }
+    use windows_sys::Win32::UI::Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let mut quoted: Vec<String> = args.iter().map(|a| format!("\"{}\"", a.replace('"', ""))).collect();
+    // the started copy does not ask again (Windows may start it without rights: UAC off, a standard account)
+    quoted.push(RELAUNCHED.to_string());
+    let (verb, file, params) = (
+        sys::wide("runas"),
+        sys::wide(&exe.display().to_string()),
+        sys::wide(&quoted.join(" ")),
+    );
+    let dir = exe.parent().map(|d| sys::wide(&d.display().to_string()));
+    // SAFETY: SHELLEXECUTEINFOW is plain data with its size set; the NUL-ended strings live until the call returns
+    unsafe {
+        let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
+        info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+        info.fMask = SEE_MASK_NOASYNC;
+        info.lpVerb = verb.as_ptr();
+        info.lpFile = file.as_ptr();
+        info.lpParameters = params.as_ptr();
+        info.lpDirectory = dir.as_ref().map_or(std::ptr::null(), |d| d.as_ptr());
+        info.nShow = SW_SHOWNORMAL;
+        ShellExecuteExW(&mut info);
+    }
+    true
+}
+
+/// The last argument of the copy started with administrator rights.
+const RELAUNCHED: &str = "--elevated";
+
+fn main() {
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let relaunched = args.last().is_some_and(|a| a == RELAUNCHED);
+    if relaunched {
+        args.pop();
+    } else if elevate(&args) {
+        return;
+    }
     // a packed backup next to the exe: unpacked first (before the log makes the folder)
     backup::unpack_if_packed();
     config::tidy_up();
@@ -129,7 +174,7 @@ fn main() -> eframe::Result {
                 )
             ),
         );
-        return Ok(());
+        return;
     }
     // the wizard needs to know the hardware: found out meanwhile
     hardware::detect_in_background();
@@ -153,7 +198,7 @@ fn main() -> eframe::Result {
             ),
             &text,
         );
-        return Ok(());
+        return;
     }
     if args.iter().any(|a| a == "--capture") {
         let text = report(config::capture());
@@ -165,7 +210,7 @@ fn main() -> eframe::Result {
             ),
             &text,
         );
-        return Ok(());
+        return;
     }
     // Debug builds only: the download links of Microsoft without the window (--test-msiso)
     if cfg!(debug_assertions) && args.first().map(String::as_str) == Some("--test-msiso") {
@@ -192,7 +237,7 @@ fn main() -> eframe::Result {
             });
             println!("{product:?} {arch:?}: {r:?}");
         }
-        return Ok(());
+        return;
     }
     // Debug builds only: download a Windows ISO without the window
     // (--test-download <win11|win11arm|win10|win10x86> <language, e.g. Czech> <folder> <out log>)
@@ -228,7 +273,7 @@ fn main() -> eframe::Result {
             Ok(dest)
         });
         log(format!("RESULT: {r:?}"));
-        return Ok(());
+        return;
     }
     // Debug builds only: make a smaller ISO without the window, the Pro edition
     // (--test-iso <iso> <out iso> <out log> [--apps id,id…] [--drivers id,id…] [--installers folder])
@@ -288,7 +333,7 @@ fn main() -> eframe::Result {
         ));
         let r = iso::build(&o, &log);
         log(format!("RESULT: {r:?}"));
-        return Ok(());
+        return;
     }
     // Debug builds only: make a USB stick without the window (--test-usb <disk> <iso> <out file> [fat32]), for testing
     if cfg!(debug_assertions)
@@ -330,11 +375,11 @@ fn main() -> eframe::Result {
         };
         let r = usb::make(&o, &log);
         log(format!("RESULT: {r:?}"));
-        return Ok(());
+        return;
     }
     if cfg!(debug_assertions) && args.iter().any(|a| a == "--test-remove") {
         steps::remove_myself();
-        return Ok(());
+        return;
     }
     // the exe the last own update replaced
     selfupdate::remove_old();
@@ -344,31 +389,55 @@ fn main() -> eframe::Result {
         app::Mode::Normal
     };
 
-    let icon = egui::IconData {
-        rgba: include_bytes!("../assets/HeMiMizer-64.rgba").to_vec(),
-        width: 64,
-        height: 64,
-    };
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("HeMiMizer")
-            .with_app_id("HeMiMizer")
-            .with_inner_size([840.0, 700.0])
-            .with_min_inner_size([600.0, 480.0])
-            .with_icon(icon)
-            // transparent, so the Mica of Windows 11 shows behind the pages
-            .with_transparent(true),
-        centered: true,
-        ..Default::default()
-    };
     // Print Screen in the window of HeMiMizer (as administrator Windows does not pass it to the screen capture)
     printscreen::watch();
-    let r = eframe::run_native(
-        "HeMiMizer",
-        options,
-        Box::new(move |cc| Ok(Box::new(app::HeMiMizerApp::new(cc, mode)))),
-    );
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            use gpui_kit::component::theme::{Theme, ThemeRegistry};
+            // the colors of the components (tooltips, scroll bars): HeMi Light / HeMi Dark, the window itself over Mica
+            if ThemeRegistry::global_mut(cx)
+                .load_themes_from_str(include_str!("../assets/hemi-theme.json"))
+                .is_ok()
+            {
+                let themes = ThemeRegistry::global(cx).themes();
+                if let (Some(light), Some(dark)) =
+                    (themes.get("HeMi Light"), themes.get("HeMi Dark"))
+                {
+                    let (light, dark) = (light.clone(), dark.clone());
+                    Theme::update(cx, |t| {
+                        t.light_theme = light;
+                        t.dark_theme = dark;
+                    });
+                }
+            }
+            app::bind_keys(cx);
+            let options = WindowOptions {
+                // Mica on Windows 11 22H2 and newer; older Windows: the plain color of the window (app.rs)
+                window_background: if theme::mica() {
+                    WindowBackgroundAppearance::MicaBackdrop
+                } else {
+                    WindowBackgroundAppearance::Opaque
+                },
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(840.0), px(700.0)),
+                    cx,
+                ))),
+                window_min_size: Some(size(px(600.0), px(480.0))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("HeMiMizer".into()),
+                    ..Default::default()
+                }),
+                app_id: Some("HeMiMizer".into()),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, move |window, cx| {
+                cx.new(|cx| app::HeMiMizerApp::new(mode, window, cx))
+            })
+            .detach();
+        });
     // the protected folder does not stay when nothing is in it (nothing of HeMiMizer stays on the PC)
     sys::tidy_state_dir();
-    r
 }
