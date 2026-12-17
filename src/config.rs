@@ -1056,19 +1056,14 @@ fn cap_defender() -> Result<String, String> {
     ))
 }
 
-/// The settings of HeMiDock (%AppData%\HeMiDock: settings, pins, Start pins, tray, workspaces + the folder Pinned)
+/// The settings of HeMiDock (%AppData%\HeMi\HeMiDock\Config: settings, pins, Start pins, tray, workspaces + the folder
+/// Pinned)
 /// into one hemidock.tar; the profile folder in them becomes {PROFILE}.
 fn cap_hemidock() -> Result<String, String> {
-    // the folder of HeMiDock 1.15 and newer, 1.7 and newer, else the one of the older versions
-    let roaming = PathBuf::from(sys::env("APPDATA", ""));
-    let data = [
-        roaming.join("HeMi").join("HeMiDock").join("Config"),
-        roaming.join("HeMi").join("HeMiDock"),
-        roaming.join("HeMiDock"),
-    ]
-    .into_iter()
-    .find(|d| d.join("settings.json").exists())
-    .unwrap_or_else(|| roaming.join("HeMi").join("HeMiDock"));
+    let data = PathBuf::from(sys::env("APPDATA", ""))
+        .join("HeMi")
+        .join("HeMiDock")
+        .join("Config");
     if !data.join("settings.json").exists() {
         return Err(tr(
             "HeMiDock has no settings here.",

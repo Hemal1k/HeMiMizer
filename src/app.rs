@@ -969,7 +969,7 @@ impl HeMiMizerApp {
     fn icon_tile(ui: &mut egui::Ui, p: &Palette, g: char, size: f32) {
         let (r, _) = ui.allocate_exact_size(vec2(size, size), egui::Sense::hover());
         ui.painter()
-            .rect_filled(r, 7, theme::mix(p.card, p.accent, 0.20));
+            .rect_filled(r, 8, theme::mix(p.card, p.accent, 0.20));
         ui.painter().text(
             r.center(),
             egui::Align2::CENTER_CENTER,

@@ -1,8 +1,7 @@
-//! The look of HeMiDock (WinUI 3 / Fluent) in egui: the colours of the Windows 11 theme, the accent colour,
+//! The look of the HeMi apps (Fluent, as in Windows 11) in egui: the colours of the Windows 11 theme, the accent colour,
 //! Segoe UI Variable and Segoe Fluent Icons, the title bar in the colour of the window.
 //!
-//! Light / dark and the accent: the own setting of the app, else Windows (no longer the settings of HeMiDock – they
-//! changed every HeMi app at once).
+//! Light / dark and the accent: the own setting of the app, else Windows.
 
 use eframe::egui::{
     self, Color32, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle,
@@ -247,15 +246,6 @@ fn reg_binary(key: &str, value: &str) -> Option<Vec<u8>> {
     })
 }
 
-/// A value from HeMiDock's settings.json (a flat object; no JSON library needed).
-fn setting<'a>(json: &'a str, key: &str) -> Option<&'a str> {
-    let k = format!("\"{key}\"");
-    let rest = &json[json.find(&k)? + k.len()..];
-    let rest = rest.trim_start().strip_prefix(':')?.trim_start();
-    let end = rest.find([',', '\n', '}'])?;
-    Some(rest[..end].trim().trim_matches('"'))
-}
-
 fn shades(base: Color32) -> [Color32; 7] {
     let (w, b) = (Color32::WHITE, Color32::BLACK);
     [
@@ -269,17 +259,12 @@ fn shades(base: Color32) -> [Color32; 7] {
     ]
 }
 
-/// `mode`: the theme chosen in the settings (0 automatic – HeMiDock, else Windows; 1 light; 2 dark).
+/// `mode`: the theme chosen in the settings (0 automatic – as Windows; 1 light; 2 dark).
 pub fn read_source(mode: u8) -> Source {
-    // each app has its own look (the user, 2026-11-19: the theme of HeMiDock changed HeMi Launcher too): the settings of
-    // HeMiDock are not read any more – "as Windows" is the light / dark mode and the accent colour of Windows
-    let hemidock = String::new();
-    let theme_mode = setting(&hemidock, "ThemeMode")
-        .and_then(|v| v.parse::<i32>().ok())
-        .unwrap_or(0);
+    // each app has its own look: "as Windows" is the light / dark mode and the accent colour of Windows
     let theme_mode = match mode {
         1 | 2 => mode as i32,
-        _ => theme_mode,
+        _ => 0,
     };
     let light = match theme_mode {
         1 => true,
@@ -294,23 +279,14 @@ pub fn read_source(mode: u8) -> Source {
         }
     };
 
-    let own = (setting(&hemidock, "AccentMode") == Some("1"))
-        .then(|| setting(&hemidock, "AccentColor"))
-        .flatten()
-        .and_then(|c| u32::from_str_radix(c.trim_start_matches('#'), 16).ok())
-        .map(|c| rgb((c >> 16) as u8, (c >> 8) as u8, c as u8));
-
-    let accent = match own {
-        Some(c) => shades(c),
-        None => match reg_binary(
-            r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent",
-            "AccentPalette",
-        ) {
-            Some(p) if p.len() >= 28 => {
-                std::array::from_fn(|i| rgb(p[i * 4], p[i * 4 + 1], p[i * 4 + 2]))
-            }
-            _ => shades(rgb(0x00, 0x78, 0xD4)),
-        },
+    let accent = match reg_binary(
+        r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent",
+        "AccentPalette",
+    ) {
+        Some(p) if p.len() >= 28 => {
+            std::array::from_fn(|i| rgb(p[i * 4], p[i * 4 + 1], p[i * 4 + 2]))
+        }
+        _ => shades(rgb(0x00, 0x78, 0xD4)),
     };
     Source { light, accent }
 }
@@ -437,7 +413,8 @@ pub fn apply(ctx: &egui::Context, p: &Palette) {
             state.weak_bg_fill = fill;
             state.bg_stroke = Stroke::new(1.0, p.control_stroke);
             state.fg_stroke = Stroke::new(1.0, p.text);
-            state.corner_radius = 4.into();
+            // as round as the rest, the look of HeMiDock (the user, 2026-12-17)
+            state.corner_radius = 8.into();
             state.expansion = 0.0;
         }
         w.noninteractive.bg_stroke = Stroke::new(1.0, p.card_stroke);

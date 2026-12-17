@@ -883,7 +883,7 @@ pub const HEMIDOCK_SETUP: &str =
     "https://github.com/Hemal1k/HeMiDock/releases/latest/download/HeMiDock-Setup.exe";
 
 /// Where HeMiDock is: the folder of its installation (Apps & features), else where its installer puts it for the user
-/// (%APPDATA%\HeMi\HeMiDock; before 2026-12 %LOCALAPPDATA%\Programs\HeMi\HeMiDock).
+/// (%APPDATA%\HeMi\HeMiDock).
 pub fn hemidock_install_dir() -> PathBuf {
     let key = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\HeMiDock_is1";
     if let Some(dir) = sys::get_sz(sys::Root::Hkcu, key, "InstallLocation")
@@ -897,9 +897,8 @@ pub fn hemidock_install_dir() -> PathBuf {
     PathBuf::from(sys::env("APPDATA", "")).join(r"HeMi\HeMiDock")
 }
 
-/// The newest HeMiDock from its GitHub releases, through its installer (into %APPDATA%\HeMi\HeMiDock; the
-/// installer adds the .NET Runtime and the Windows App Runtime when they are missing); then the captured settings,
-/// and the dock started as the user (not as administrator).
+/// The newest HeMiDock from its GitHub releases, through its installer (into %APPDATA%\HeMi\HeMiDock; one program,
+/// nothing else to install); then the captured settings, and the dock started as the user (not as administrator).
 pub fn hemidock(c: &Ctx) -> Res {
     if !crate::install::chosen("hemidock") {
         return Ok(crate::install::not_chosen());
@@ -974,7 +973,7 @@ pub const HEMIDOCK_FILES: &[&str] = &[
 ];
 
 /// The settings of HeMiDock as captured (hemidock.tar: the files above + the folder Pinned with the shortcuts of
-/// the dock) into %AppData%\HeMiDock, with the dock stopped. A pinned shortcut whose program is somewhere else
+/// the dock) into %AppData%\HeMi\HeMiDock\Config, with the dock stopped. A pinned shortcut whose program is somewhere else
 /// now (Brave was per-user, HeMiMizer installs it for all users) is replaced by the shortcut of the same name
 /// in the Start menu.
 fn hemidock_settings(c: &Ctx, exe: &Path) -> Result<(), String> {
@@ -1003,8 +1002,7 @@ fn hemidock_settings(c: &Ctx, exe: &Path) -> Result<(), String> {
         let _ = sys::exec(&exe.display().to_string(), &["--exit"]);
         std::thread::sleep(std::time::Duration::from_secs(3));
     }
-    // HeMiDock 1.15 and newer keep it in %AppData%\HeMi\HeMiDock\Config (the paths of settings taken from an older
-    // one lead to %AppData%\HeMi\HeMiDock\Pinned)
+    // HeMiDock keeps them in %AppData%\HeMi\HeMiDock\Config
     let data = PathBuf::from(sys::env("APPDATA", ""))
         .join("HeMi")
         .join("HeMiDock")
@@ -1013,12 +1011,8 @@ fn hemidock_settings(c: &Ctx, exe: &Path) -> Result<(), String> {
     let profile = sys::profile().display().to_string().replace('\\', r"\\");
     for f in HEMIDOCK_FILES {
         if let Ok(t) = std::fs::read_to_string(tmp.join(f)) {
-            std::fs::write(
-                data.join(f),
-                t.replace("{PROFILE}", &profile)
-                    .replace(r"HeMiDock\Pinned", r"HeMiDock\Config\Pinned"),
-            )
-            .map_err(|e| format!("{f}: {e}"))?;
+            std::fs::write(data.join(f), t.replace("{PROFILE}", &profile))
+                .map_err(|e| format!("{f}: {e}"))?;
         }
     }
     if let Ok(rd) = std::fs::read_dir(tmp.join("Pinned")) {

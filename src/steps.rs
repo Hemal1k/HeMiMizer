@@ -190,8 +190,8 @@ pub fn all() -> Vec<Step> {
             Programs,
             "HeMiDock",
             "HeMiDock",
-            "The newest version from GitHub (its installer adds .NET and the Windows App Runtime)",
-            "Nejnovější verze z GitHubu (instalátor doplní .NET a Windows App Runtime)",
+            "The newest version from GitHub",
+            "Nejnovější verze z GitHubu",
             programs::hemidock
         ),
         step!(
